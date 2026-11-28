@@ -136,8 +136,9 @@ inline float computeScore(uint2 px, float3 albedo, float metallic, float roughne
 // from our good friend lol
 // TODO change to fast noise laster
 inline float pixelNoise(uint2 px) {
-    uint h = pcg(px.x ^ pcg(px.y ^ pcg(pc.frameNum)));
-    return float(h >> 8) * (1.f / 16777216.f);
+    // R2 sequence: spreads picks out evenly; the frame offset makes it change every frame
+    float n = 0.7548776662f * float(px.x) + 0.5698402910f * float(px.y) + 0.6180339887f * float(pc.frameNum % 4096u);
+    return frac(n);
 }
 
 // SCORE + SUM PASS ============================

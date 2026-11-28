@@ -40,7 +40,7 @@ struct PushConstantsPathtracer {
 	int32_t heatMapLod{ HASHMAP_MAX_LOD };
 
 	VkDeviceAddress sparsePixels{};
-	VKDeviceAddress firstBounce{};
+	VkDeviceAddress firstBounce{};
 };
 
 struct PushConstantsPost {
@@ -159,7 +159,7 @@ struct PushConstantsSelection {
 	float thresholdRate = 1.0f / 16.0f;
 	float mirrorMaxRate = 1.0f;
 	float roughnessMaxToConsider = 0.4f;
-	uint32_t applySpecularHeuristics = 1;
+	uint32_t applySpecularHeuristics = 0;
 	uint32_t applyBalancing = 1;
 };
 

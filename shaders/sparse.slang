@@ -55,29 +55,43 @@ inline uint2 pickSparsePixel(uint2 imageSize) {
 
 [shader("raygeneration")]
 void rayGeneration() {
+
+    uint listIndex = DispatchRaysIndex().x;
+    if (listIndex >= min(pc.sparsePixels->count, SPARSE_PIXEL_CAPACITY)) {
+        return;
+    }
+
+    SparsePixel sp = pc.sparsePixels->pixels[listIndex];
+    uint2 pixel = uint2(uint(sp.x), uint(sp.y));
+
     uint2 imageSize;
     radianceImage.GetDimensions(imageSize.x, imageSize.y);
 
-    if (any(DispatchRaysIndex().xy * SPARSE_TILE_SIZE >= imageSize)) // origin of tile outside image
+    seed = pcg2(pixel) ^ pcg(pc.totalFrames ^ 0x9E3779B9u);
+
+    FirstBounce first = pc.firstBounce[pixel.y * imageSize.x + pixel.x];
+    float3 wi = unpackWi(first);
+    // if pass A no vlaid sample
+    if (all(wi == 0.0f)) {
         return;
+    }
 
-    // Choose one pixel per tile, including partial tiles at right/bottom edges.
-    float2 samplePos = pickSparsePixel(imageSize);
+    // rebuild from gbuffer
+    float2 size = float2(imageSize);
+    float2 pixelCenter = float2(pixel) + 0.5f;
+    float2 ndc = float2((pixelCenter.x - size.x * 0.5f) / (size.x * 0.5f), (size.y * 0.5f - pixel.y) / size.y * 0.5f);
+    float tangent = tan(pc.fov * 0.5f);
+    float3 cameraDir = normalize(pc.camForward + pc.camRight * tangent * ndc.x * (size.x / size.y) + pc.camUp * tangent * ndc.y);
 
-    seed = pcg2(uint2(samplePos)) ^ pcg(pc.totalFrames);
+    float3 pos = pc.camPos + cameraDir * depthImage[pixel].x;
+    float3 nor = normalize(normalRoughnessImage[pixel].xyz);
+    if (dot(nor, cameraDir) > 0.0f) {
+        nor = -nor;
+    }
 
     RayDesc ray;
-    {
-        float2 imageSizeFloat = float2(imageSize);
-        float aspect = imageSizeFloat.x / imageSizeFloat.y;
-        float2 ndc = float2((samplePos.x - imageSizeFloat.x / 2.f) / (imageSizeFloat.x / 2.f), (imageSizeFloat.y / 2.f - samplePos.y) / (imageSizeFloat.y / 2.f));
-        float3 dir = normalize(pc.camForward + pc.camRight * tan(pc.fov / 2.f) * ndc.x * aspect + pc.camUp * tan(pc.fov / 2.f) * ndc.y);
-
-        float2 lensSample = toDiskConcentric(float2(rand(), rand()));
-        //Get the direction of the ray by finding the point on the focus plane, subtracting the point on the lens we're sampling from, and normalizing
-        ray.Origin = pc.camPos + pc.camUp * lensSample.x * pc.lensRadius + pc.camRight * lensSample.y * pc.lensRadius;
-        ray.Direction = normalize(pc.camPos + dir * pc.focusDist / dot(dir, pc.camForward) - ray.Origin);
-    }
+    ray.Origin = pos + nor * sign(dot(wi, nor)) * EPSILON;
+    ray.Direction = wi;
     ray.TMin = EPSILON; // Avoid self-intersection
     ray.TMax = INFINITY;
 
@@ -90,14 +104,14 @@ void rayGeneration() {
     SharcInit(sharcState);
 
     UpdateHitPayload payload = {};
-    uint surfaceHitCount = 0;
+    uint surfaceHitCount = 1; // gbuffer counts as firsthit
 
     // View dir and pos of the first indirect hit, plus the radiance gathered past it
     float3 indirectHitDir = float3(0.f), indirectHitPos = float3(0.f);
     float3 orcaThroughput = float3(1.f); // throughput past the second bounce (first indirect hit)
     float3 orcaRadiance = float3(0.f);
     float prevBsdfPdf = 0.f;
-    for (uint i = 0; i < pc.maxBounces; ++i) {
+    for (uint i = 0; i < pc.maxBounces - 1; ++i) {
         payload.seed = seed;
         payload.throughput = float3(0.f);
         payload.pdf = 0.f;
