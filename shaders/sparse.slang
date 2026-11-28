@@ -7,8 +7,8 @@
 
 #include "bsdf.slang"
 #include "bindings.slang"
-#include "sampling.slang"
 #include "hashmap.slang"
+#include "raster_primary.slang"
 
 #define SPARSE_TILE_SIZE 4
 
@@ -59,7 +59,7 @@ void rayGeneration() {
     radianceImage.GetDimensions(imageSize.x, imageSize.y);
 
     uint index = DispatchRaysIndex().x;
-    if (index >  min(pc->sparsePixels.count, SPARSE_PIXEL_CAPACITY))
+    if (index >= min(pc->sparsePixels.count, SPARSE_PIXEL_CAPACITY))
         return;
 
     SparsePixel px = pc->sparsePixels.pixels[index];
@@ -68,21 +68,17 @@ void rayGeneration() {
     if (any(pixel >= imageSize))
         return;
 
-    float2 samplePos = float2(pixel);
-
     seed = pcg2(pixel) ^ pcg(pc.totalFrames);
 
-    RayDesc ray;
-    {
-        float2 imageSizeFloat = float2(imageSize);
-        float aspect = imageSizeFloat.x / imageSizeFloat.y;
-        float2 ndc = float2((samplePos.x - imageSizeFloat.x / 2.f) / (imageSizeFloat.x / 2.f), (imageSizeFloat.y / 2.f - samplePos.y) / (imageSizeFloat.y / 2.f));
-        float3 dir = normalize(pc.camForward + pc.camRight * tan(pc.fov / 2.f) * ndc.x * aspect + pc.camUp * tan(pc.fov / 2.f) * ndc.y);
+    RasterPrimaryHit primary = loadRasterPrimaryHit(pixel, float2(imageSize));
+    samplePrimaryBounce(primary);
+    // Misses return, different from pathtracer.slang
+    if (!primary.valid || pc.maxBounces == 0) return;
 
-        ray.Origin = pc.camPos; 
-        ray.Direction = dir;
-    }
-    ray.TMin = EPSILON; // Avoid self-intersection
+    RayDesc ray;
+    ray.Origin = primary.bounceOrigin;
+    ray.Direction = primary.bounceDir;
+    ray.TMin = EPSILON;
     ray.TMax = INFINITY;
 
     // All sparse paths populate ORCA; ~67% update SHaRC when enabled.
@@ -94,14 +90,24 @@ void rayGeneration() {
     SharcInit(sharcState);
 
     UpdateHitPayload payload = {};
-    uint surfaceHitCount = 0;
+    // The raster surface is hit 1
+    uint surfaceHitCount = 1;
+    if (updateSharc) {
+        SharcHitData primaryHit = {};
+        primaryHit.positionWorld = primary.pos;
+        primaryHit.normalWorld = primary.normal;
+        updateSharc = SharcUpdateHit(sharcParameters, sharcState, primaryHit, primary.directLight, rand());
+        if (updateSharc && primary.hasBounce)
+            SharcSetThroughput(sharcState, primary.throughput);
+    }
+    if (!primary.hasBounce) return;
 
     // View dir and pos of the first indirect hit, plus the radiance gathered past it
     float3 indirectHitDir = float3(0.f), indirectHitPos = float3(0.f);
     float3 orcaThroughput = float3(1.f); // throughput past the second bounce (first indirect hit)
     float3 orcaRadiance = float3(0.f);
-    float prevBsdfPdf = 0.f;
-    for (uint i = 0; i < pc.maxBounces; ++i) {
+    float prevBsdfPdf = primary.pdf;
+    for (uint i = 1; i < pc.maxBounces; ++i) {
         payload.seed = seed;
         payload.throughput = float3(0.f);
         payload.pdf = 0.f;
