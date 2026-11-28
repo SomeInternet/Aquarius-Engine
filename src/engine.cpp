@@ -36,9 +36,10 @@ static_assert(sizeof(PushConstantsDownrez) == 32);
 static_assert(offsetof(PushConstantsDownrez, childAdded) == 8);
 static_assert(offsetof(PushConstantsDownrez, currLayer) == 16);
 static_assert(offsetof(PushConstantsDownrez, nextLayer) == 24);
-static_assert(offsetof(PushConstantsSelection, imageSize) == 24);
-static_assert(offsetof(PushConstantsSelection, budget) == 36);
-static_assert(sizeof(PushConstantsSelection) == 64);
+static_assert(offsetof(PushConstantsSelection, firstBounce) == 24);
+static_assert(offsetof(PushConstantsSelection, imageSize) == 32);
+static_assert(offsetof(PushConstantsSelection, budget) == 44);
+static_assert(sizeof(PushConstantsSelection) == 72);
 static_assert(sizeof(SparsePixel) == 4);
 static_assert(offsetof(SparsePixelList, pixels) == 4);
 static_assert(sizeof(SparsePixelList) == 4 + 4 * SPARSE_PIXEL_CAPACITY);
@@ -1493,6 +1494,7 @@ void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 	pc.imageSize[1] = _renderExtent.height;
 	pc.frameNum = _totalFrames;
 	pc.budget = float(_renderExtent.width * _renderExtent.height) / 16.f;
+	pc.firstBounce = frame._firstBounceBuffer.address;
 
 	VkPushDataInfoEXT pushData{ .sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT };
 	pushData.offset = 0;
@@ -1562,12 +1564,15 @@ void Engine::createSparsePixelBuffers() {
 		memset(frame._selectionStateBuffer.info.pMappedData, 0, sizeof(SelectionState));
 		_allocator.flush(frame._selectionStateBuffer);
 
+		frame._firstBounceBuffer = _allocator.createBuffer(sizeof(FirstBounce) * SPARSE_PIXEL_CAPACITY,
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_MEMORY_USAGE_GPU_ONLY);
 	}
 
 	_deletionQueue.push([this]() {
 		for (auto& frame : _frameResources) {
 			_allocator.destroyBuffer(frame._sparsePixelBuffer);
 			_allocator.destroyBuffer(frame._selectionStateBuffer);
+			_allocator.destroyBuffer(frame._firstBounceBuffer);
 		};
 	});
 }
@@ -2046,6 +2051,7 @@ void Engine::draw() {
 	_pcpt.totalFrames = _totalFrames;
 	_pcpt.hashMap = hashMap.hashMapUniformBuffer.address;
 	_pcpt.sparsePixels = getCurrFrame()._sparsePixelBuffer.address;
+	_pcpt.firstBounce = getCurrFrame()._firstBounceBuffer.address;
 
 	SharcConfig config{};
 	config.sceneScale = _sharcSceneScale;

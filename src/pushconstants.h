@@ -40,6 +40,7 @@ struct PushConstantsPathtracer {
 	int32_t heatMapLod{ HASHMAP_MAX_LOD };
 
 	VkDeviceAddress sparsePixels{};
+	VKDeviceAddress firstBounce{};
 };
 
 struct PushConstantsPost {
@@ -149,6 +150,7 @@ struct PushConstantsSelection {
 	VkDeviceAddress cam;
 	VkDeviceAddress state;
 	VkDeviceAddress sparsePixels;
+	VkDeviceAddress firstBounce;
 
 	uint32_t imageSize[2];
 	uint32_t frameNum;
@@ -160,3 +162,6 @@ struct PushConstantsSelection {
 	uint32_t applySpecularHeuristics = 1;
 	uint32_t applyBalancing = 1;
 };
+
+struct FirstBounce { uint32_t wiOct, betaRG, betaBFlags; };
+static_assert(sizeof(FirstBounce) == 12);

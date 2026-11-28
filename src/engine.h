@@ -32,6 +32,7 @@ struct FrameResources {
 	AllocatedBuffer _sparsePixelBuffer{};
 	// for scorePass and pickPass communication (selection.slang)
 	AllocatedBuffer _selectionStateBuffer{};
+	AllocatedBuffer _firstBounceBuffer{};
 
 	//Given we're not accumulating, I think we ought to move a lot of the images here
 	AllocatedImage _diffuseAlbedoImage;

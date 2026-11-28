@@ -24,6 +24,7 @@ struct PushConstantsSelection {
     CameraData *cam;
     SelectionState *state;
     SparsePixelList *sparsePixelsList;
+    FirstBounce *firstBounce;
 
     uint2 imageSize;
     uint frameNum;
@@ -57,8 +58,13 @@ inline float3 viewDirFromPixel(uint2 px) {
 };
 
 inline float3 sampleStartingBeta(uint2 px, float3 albedo, float metallic, float roughness,
-                                 float3 normal, float3 viewDir, out bool diffuseOnly) {
+                                 float3 normal, float3 viewDir, out bool diffuseOnly, out float3 wiWorld) {
     diffuseOnly = false;
+    wiWorld = float3(0.0f);
+
+    if (dot(normal, viewDir) < 0.0f) {
+        normal = -normal;
+    }
 
     PointInfo pointInfo = {};
     pointInfo.nor = normal;
@@ -71,7 +77,7 @@ inline float3 sampleStartingBeta(uint2 px, float3 albedo, float metallic, float 
 
     PBR pbr = {};
     pbr.color = float4(albedo, 1.0f);
-    pbr.metallicRoughness = float2(metallic, roughness);
+    pbr.metallicRoughness = float2(metallic, max(roughness, EPSILON));
     pbr.transmissiveness = 0.0f;
     pbr.etaA = 1.0f;
     pbr.etaB = 1.5f;
@@ -81,7 +87,7 @@ inline float3 sampleStartingBeta(uint2 px, float3 albedo, float metallic, float 
     float randomLobe = rand();
     float2 randomDirection = float2(rand(), rand());
 
-    float fresnel = fDielectric(viewDir, float3(0, 0, 1), pbr.etaA, pbr.etaB).x;
+    float fresnel = fDielectric(wo, float3(0, 0, 1), pbr.etaA, pbr.etaB).x;
     float diffuseProb = (1.0f - metallic) * (1.0f - pbr.transmissiveness) * (1.0f - fresnel);
     diffuseOnly = randomLobe < diffuseProb;
 
@@ -98,19 +104,24 @@ inline float3 sampleStartingBeta(uint2 px, float3 albedo, float metallic, float 
     };
 
     float3 beta = bsdf / pdf;
-    return select(isnan(beta), float3(0.f), beta);
+    if (any(isnan(beta))) {
+        return float3(0.0f);
+    }
+
+    wiWorld = mulNorTranspose(pointInfo, wi);
+    return beta;
 
 };
 
 // ref ORCA slides
 // compute pixel's score based on material prop (albedo, metallic, roughness), normal
-inline float computeScore(uint2 px, float3 albedo, float metallic, float roughness, float3 normal, float3 viewDir) {
+inline float computeScore(uint2 px, float3 albedo, float metallic, float roughness, float3 normal, float3 viewDir, out float3 wiWorld, out float3 startingBeta) {
+    bool diffuseOnly;
+    startingBeta = sampleStartingBeta(px, albedo, metallic, roughness, normal, viewDir, diffuseOnly, wiWorld);
+    
     if (pc.applySpecularHeuristics == 0) {
         return pc.thresholdRate;
     };
-
-    bool diffuseOnly;
-    float3 startingBeta = sampleStartingBeta(px, albedo, metallic, roughness, normal, viewDir, diffuseOnly);
 
     // heuristic part
     float betaLum = saturate(max(startingBeta.r, max(startingBeta.g, startingBeta.b)));
@@ -139,6 +150,8 @@ void scorePass(uint2 px: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
 
     float score = 0.0f;
     if (all(px < pc.imageSize)) {
+        FirstBounce fb = packFirstBounce(float3(0.0f), float3(0.0f));
+
         float depth = engineImages[IMG_VIEW_DEPTH][px].x;
         if (depth > 0.0f) {
             float4 albedoMetallic = engineImages[IMG_ALBEDO_METALLIC][px];
@@ -147,9 +160,12 @@ void scorePass(uint2 px: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             float3 normal = normalize(normalRoughness.xyz);
             float3 viewDir = -viewDirFromPixel(px);
 
-            score = computeScore(px, albedoMetallic.xyz, albedoMetallic.w, normalRoughness.w, normal, viewDir);
+            float3 wiWorld, beta;
+            score = computeScore(px, albedoMetallic.xyz, albedoMetallic.w, normalRoughness.w, normal, viewDir, wiWorld, beta);
+            fb = packFirstBounce(wiWorld, beta);
         }
         engineImages[IMG_SCORE][px] = float4(score, 0.0f, 0.0f, 0.0f); // uhh is there a way to prevent this
+        pc.firstBounce[px.y * pc.imageSize.x + px.x] = fb;
     }
 
     uint laneCount = WaveGetLaneCount();
@@ -211,5 +227,8 @@ void pickPass(uint2 px: SV_DispatchThreadID) {
         sp.x = int16_t(px.x);
         sp.y = int16_t(px.y);
         pc.sparsePixelsList->pixels[index] = sp;
+
+        // betaB is the picked flag
+        pc.firstBounce[px.y * pc.imageSize.x + px.x].betaB |= FIRST_BOUNCE_PICKED;
     }
 };
