@@ -26,6 +26,7 @@ struct UpdateHitPayload
     float3 positionWorld;
     float3 normalWorld;
     uint surfaceValid;
+    float roughness;
 
     // Unweighted local radiance, reset for each SHARC segment.
     float3 sharcLocalRadiance;
@@ -83,13 +84,13 @@ void rayGeneration() {
     // Misses return, different from pathtracer.slang
     if (!primary.valid) return;
     
-    float nor = normalize(primary.normal);
-    if (dot(nor, primary.cameraDir)) > 0.0f) {
+    float3 nor = normalize(primary.normal);
+    if (dot(nor, primary.cameraDir) > 0.0f) {
       nor = -nor;
     };
 
     RayDesc ray;
-    ray.Origin = primary.pos + nor sign(dot(wi, nor)) * EPSILON;
+    ray.Origin = primary.pos + nor * sign(dot(wi, nor)) * EPSILON;
     ray.Direction = wi;
     ray.TMin = EPSILON;
     ray.TMax = INFINITY;
@@ -107,6 +108,7 @@ void rayGeneration() {
 
     // View dir and pos of the first indirect hit, plus the radiance gathered past it
     float3 indirectHitDir = float3(0.f), indirectHitPos = float3(0.f);
+    float indirectHitRoughness = 1.f;
     float3 orcaThroughput = float3(1.f); // throughput past the second bounce (first indirect hit)
     float3 orcaRadiance = float3(0.f);
     float prevBsdfPdf = 0.f;
@@ -117,6 +119,7 @@ void rayGeneration() {
         payload.directLight = float3(0.f);
         payload.sharcLocalRadiance = float3(0.f);
         payload.surfaceValid = 0;
+        payload.roughness = 1.f;
 
         HitObject hitObject = HitObject::TraceRay(tlas, 0, 0xFF, 0, 0, 0, ray, payload);
         ReorderThread(hitObject);
@@ -171,6 +174,7 @@ void rayGeneration() {
                 // Store view dir and pos of first indirect hit
                 indirectHitDir = ray.Direction;
                 indirectHitPos = payload.positionWorld;
+                indirectHitRoughness = payload.roughness;
             }
             else if (surfaceHitCount >= 2)
             {
@@ -235,7 +239,7 @@ void rayGeneration() {
         uint address;
         HashMapResult result = populate(pc.hashMap->checkSumBuffer, pc.hashMap->radianceBuffer, pc.hashMap->countBuffer,
                                         pc.hashMap->childAddressBuffer, NUM_HASH_MAP_ENTRIES, indirectHitDir, indirectHitPos,
-                                        orcaRadiance, address, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP);
+                                        indirectHitRoughness, orcaRadiance, address, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP);
         if (result == HashMapResult::ENTRY_UNALLOCATED) {
             uint index;
             InterlockedAdd(pc.hashMap->finestLayer->size, 1, index);
@@ -335,6 +339,8 @@ void closestHit(inout UpdateHitPayload payload, in BuiltInTriangleIntersectionAt
         pbr.etaA = entering ? 1.f : material.ior;
         pbr.etaB = entering ? material.ior : 1.f;
     }
+
+    payload.roughness = pbr.metallicRoughness.y;
 
     float3 wo = -normalize(mulNor(pointInfo, mul(WorldToObject3x4(), float4(WorldRayDirection(), 0.f)).xyz));
     if (wo.z < EPSILON) {

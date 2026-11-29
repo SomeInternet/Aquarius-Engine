@@ -58,7 +58,7 @@ void rayGeneration() {
             bool found = false;
             float3 hitPos = ray.Origin + ray.Direction * payload.hitLen;
             if (query(pc.hashMap->checkSumBuffer, pc.hashMap->radianceBuffer, pc.hashMap->countBuffer, NUM_HASH_MAP_ENTRIES, float3(0), primary.pos,
-            pc.heatMapLod, cachedRadiance, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP) == HashMapResult::ENTRY_FOUND) {
+            pc.heatMapLod, 1.f, cachedRadiance, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP) == HashMapResult::ENTRY_FOUND) {
                 found = true;
             }
             if (!found) cachedRadiance = float3(0.f);
@@ -68,7 +68,7 @@ void rayGeneration() {
             bool found = false;
             for(int j = MIN_LOD; j <= MAX_LOD; ++j) {
                 if (query(pc.hashMap->checkSumBuffer, pc.hashMap->radianceBuffer, pc.hashMap->countBuffer, NUM_HASH_MAP_ENTRIES, dir, hitPos,
-                j, cachedRadiance, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP) == HashMapResult::ENTRY_FOUND) {
+                j, payload.roughness, cachedRadiance, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP) == HashMapResult::ENTRY_FOUND) {
                     found = true;
                     break;
                 }
