@@ -271,6 +271,13 @@ private:
 	uint32_t _sharcAccumulationFrameNum{ 8 };
 	uint32_t _sharcStaleFrameNumMax{ 64 };
 
+	// specular heuristics toggles
+	bool  _selSpecularHeuristics{ true };
+	bool  _selBalancing{ true };
+	float _selThresholdRate{ 1.0f / 16.0f };
+	float _selMirrorMaxRate{ 1.0f };
+	float _selRoughnessMax{ 0.4f };
+
 	//Deletion queue to handle object destruction
 	//TODO: VkGuide, from which I got this implementation, mentioned a better way to do it, so that's something I might want to look into
 	DeletionQueue _deletionQueue;

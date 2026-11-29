@@ -1528,6 +1528,12 @@ void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 	pc.budget = float(_renderExtent.width * _renderExtent.height) / 16.f;
 	pc.firstBounce = frame._firstBounceBuffer.address;
 
+	pc.applySpecularHeuristics = _selSpecularHeuristics ? 1u : 0u;
+	pc.applyBalancing = _selBalancing ? 1u : 0u;
+	pc.thresholdRate = _selThresholdRate;
+	pc.mirrorMaxRate = _selMirrorMaxRate;
+	pc.roughnessMaxToConsider = _selRoughnessMax;
+
 	VkPushDataInfoEXT pushData{ .sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT };
 	pushData.offset = 0;
 	pushData.data = { &pc, sizeof(pc) };
@@ -1691,6 +1697,20 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 	ImGui::SliderFloat("Lens radius", &lensRadius, 0.f, 1.f);
 	if (lensRadius != _pcpt.lensRadius) _frameNum = 0;
 	_pcpt.lensRadius = lensRadius;
+
+	if (ImGui::CollapsingHeader("Pixel selection heuristics", ImGuiTreeNodeFlags_DefaultOpen)) {
+		if (ImGui::Checkbox("Specular heuristics", &_selSpecularHeuristics)) _frameNum = 0;
+		ImGui::SetItemTooltip("Off = every pixel gets the uniform threshold rate");
+
+		if (ImGui::Checkbox("Budget balancing", &_selBalancing)) _frameNum = 0;
+		ImGui::SetItemTooltip("Off = skip rescaling scores to the budget (debug)");
+
+		ImGui::BeginDisabled(!_selSpecularHeuristics);
+		if (ImGui::SliderFloat("Threshold rate", &_selThresholdRate, 0.f, 1.f, "%.4f")) _frameNum = 0;
+		if (ImGui::SliderFloat("Mirror max rate", &_selMirrorMaxRate, 0.f, 1.f)) _frameNum = 0;
+		if (ImGui::SliderFloat("Roughness max", &_selRoughnessMax, 0.01f, 1.f)) _frameNum = 0;
+		ImGui::EndDisabled();
+	}
 
 	if (ImGui::Checkbox("SHaRC enabled", &_sharcEnabled)) _frameNum = 0;
 	if (ImGui::Checkbox("SHaRC bounce heat map", &_sharcHeatmap)) _frameNum = 0;
