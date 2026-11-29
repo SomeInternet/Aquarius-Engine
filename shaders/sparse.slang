@@ -7,8 +7,8 @@
 
 #include "bsdf.slang"
 #include "bindings.slang"
-#include "sampling.slang"
 #include "hashmap.slang"
+#include "raster_primary.slang"
 
 #define SPARSE_TILE_SIZE 4
 
@@ -66,6 +66,9 @@ void rayGeneration() {
 
     uint2 imageSize;
     radianceImage.GetDimensions(imageSize.x, imageSize.y);
+    if (any(pixel >= imageSize) || pc.maxBounces < 2) {
+        return;
+    }
 
     seed = pcg2(pixel) ^ pcg(pc.totalFrames ^ 0x9E3779B9u);
 
@@ -75,24 +78,20 @@ void rayGeneration() {
     if (all(wi == 0.0f)) {
         return;
     }
-
-    // rebuild from gbuffer
-    float2 size = float2(imageSize);
-    float2 pixelCenter = float2(pixel) + 0.5f;
-    float2 ndc = float2((pixelCenter.x - size.x * 0.5f) / (size.x * 0.5f), (size.y * 0.5f - pixelCenter.y) / (size.y * 0.5f));
-    float tangent = tan(pc.fov * 0.5f);
-    float3 cameraDir = normalize(pc.camForward + pc.camRight * tangent * ndc.x * (size.x / size.y) + pc.camUp * tangent * ndc.y);
-
-    float3 pos = pc.camPos + cameraDir * depthImage[pixel];
-    float3 nor = normalize(normalRoughnessImage[pixel].xyz);
-    if (dot(nor, cameraDir) > 0.0f) {
-        nor = -nor;
-    }
+    RasterPrimaryHit primary = loadRasterPrimaryHit(pixel, float2(imageSize));
+    samplePrimaryBounce(primary);
+    // Misses return, different from pathtracer.slang
+    if (!primary.valid) return;
+    
+    float nor = normalize(primary.normal);
+    if (dot(nor, primary.cameraDir)) > 0.0f) {
+      nor = -nor;
+    };
 
     RayDesc ray;
-    ray.Origin = pos + nor * sign(dot(wi, nor)) * EPSILON;
+    ray.Origin = primary.pos + nor sign(dot(wi, nor)) * EPSILON;
     ray.Direction = wi;
-    ray.TMin = EPSILON; // Avoid self-intersection
+    ray.TMin = EPSILON;
     ray.TMax = INFINITY;
 
     // All sparse paths populate ORCA; ~67% update SHaRC when enabled.

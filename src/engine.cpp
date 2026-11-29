@@ -842,9 +842,11 @@ void Engine::initPipelineUpdate() {
 		pushAddressMapping(7, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_STORAGE_BUFFER_BIT_EXT, offsetof(PushDataSharc, resolvedAddress)),
 		pushAddressMapping(8, 0, VK_SPIRV_RESOURCE_TYPE_READ_ONLY_STORAGE_BUFFER_BIT_EXT, offsetof(PushDataSharc, configAddress)),
 		pushAddressMapping(9, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_STORAGE_BUFFER_BIT_EXT, offsetof(PushDataSharc, lockAddress)),
-		// for heuristics
+		frameImageMapping(0, 1, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, imageSetOffset, 1 * imageStride, imageStride), //Albedo-emission
+		frameImageMapping(1, 1, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, imageSetOffset, 2 * imageStride, imageStride), //Metallic, transmission, IOR
 		frameImageMapping(2, 1, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, imageSetOffset, 3 * imageStride, imageStride), //Linear depth
 		frameImageMapping(3, 1, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, imageSetOffset, 4 * imageStride, imageStride), //Normal/roughness
+		frameImageMapping(4, 1, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, imageSetOffset, 5 * imageStride, imageStride), //Motion vectors
 	};
 
 	VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo{ .sType = VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT };
@@ -1870,7 +1872,7 @@ void Engine::rasterize(VkCommandBuffer commandBuffer) {
 	preRasterAttachmentBarriers[4].image = frameImages._normalRoughnessImage.image;
 	preRasterAttachmentBarriers[5].image = frameImages._motionVectorImage.image;
 
-	preRasterAttachmentBarriers[6] = preRasterDepthBarrier;
+	preRasterAttachmentBarriers[RASTER_GBUFFER_SIZE] = preRasterDepthBarrier;
 
 	VkDependencyInfo preRasterDependency{ .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	preRasterDependency.imageMemoryBarrierCount = preRasterAttachmentBarriers.size();
