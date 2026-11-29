@@ -841,9 +841,9 @@ void Engine::initPipelineUpdate() {
 		pushAddressMapping(7, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_STORAGE_BUFFER_BIT_EXT, offsetof(PushDataSharc, resolvedAddress)),
 		pushAddressMapping(8, 0, VK_SPIRV_RESOURCE_TYPE_READ_ONLY_STORAGE_BUFFER_BIT_EXT, offsetof(PushDataSharc, configAddress)),
 		pushAddressMapping(9, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_STORAGE_BUFFER_BIT_EXT, offsetof(PushDataSharc, lockAddress)),
-
-		heapMapping(2, 1, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, 3 * imageStride, 0),
-		heapMapping(3, 1, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, 4 * imageStride, 0),
+		// for heuristics
+		frameImageMapping(2, 1, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, imageSetOffset, 3 * imageStride, imageStride), //Linear depth
+		frameImageMapping(3, 1, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, imageSetOffset, 4 * imageStride, imageStride), //Normal/roughness
 	};
 
 	VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo{ .sType = VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT };
@@ -978,10 +978,6 @@ void Engine::createSharcBuffers() {
 
 void Engine::updateSharc(VkCommandBuffer commandBuffer) {
 	auto &configBuffer = getCurrFrame()._sharcConfigBuffer;
-
-	auto& sparsePixelBuffer = getCurrFrame()._sparsePixelBuffer;
-	const auto* pixels = static_cast<const SparsePixelList*>(sparsePixelBuffer.info.pMappedData);
-	const uint32_t rayCount = pixels->count;
 
 	PushDataSharc push{};
 	push.pathtracer = _pcpt;
@@ -2081,8 +2077,6 @@ void Engine::draw() {
 	_pcpt.totalFrames = _totalFrames;
 	_pcpt.hashMap = hashMap.hashMapUniformBuffer.address;
 	_pcpt.sparsePixels = getCurrFrame()._sparsePixelBuffer.address;
-	_pcpt.firstBounce = getCurrFrame()._firstBounceBuffer.address;
-	_pcpt.imageSet = _totalFrames % FRAME_IMAGE_SETS; //Same set the raster pass wrote this frame
 
 	SharcConfig config{};
 	config.sceneScale = _sharcSceneScale;

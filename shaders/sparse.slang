@@ -79,11 +79,11 @@ void rayGeneration() {
     // rebuild from gbuffer
     float2 size = float2(imageSize);
     float2 pixelCenter = float2(pixel) + 0.5f;
-    float2 ndc = float2((pixelCenter.x - size.x * 0.5f) / (size.x * 0.5f), (size.y * 0.5f - pixel.y) / size.y * 0.5f);
+    float2 ndc = float2((pixelCenter.x - size.x * 0.5f) / (size.x * 0.5f), (size.y * 0.5f - pixelCenter.y) / size.y * 0.5f);
     float tangent = tan(pc.fov * 0.5f);
     float3 cameraDir = normalize(pc.camForward + pc.camRight * tangent * ndc.x * (size.x / size.y) + pc.camUp * tangent * ndc.y);
 
-    float3 pos = pc.camPos + cameraDir * depthImage[pixel].x;
+    float3 pos = pc.camPos + cameraDir * depthImage[pixel];
     float3 nor = normalize(normalRoughnessImage[pixel].xyz);
     if (dot(nor, cameraDir) > 0.0f) {
         nor = -nor;
