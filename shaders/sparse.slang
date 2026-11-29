@@ -79,7 +79,7 @@ void rayGeneration() {
     // rebuild from gbuffer
     float2 size = float2(imageSize);
     float2 pixelCenter = float2(pixel) + 0.5f;
-    float2 ndc = float2((pixelCenter.x - size.x * 0.5f) / (size.x * 0.5f), (size.y * 0.5f - pixelCenter.y) / size.y * 0.5f);
+    float2 ndc = float2((pixelCenter.x - size.x * 0.5f) / (size.x * 0.5f), (size.y * 0.5f - pixelCenter.y) / (size.y * 0.5f));
     float tangent = tan(pc.fov * 0.5f);
     float3 cameraDir = normalize(pc.camForward + pc.camRight * tangent * ndc.x * (size.x / size.y) + pc.camUp * tangent * ndc.y);
 
@@ -142,7 +142,7 @@ void rayGeneration() {
         }
 
         // Terminal hit: if the path is at the bounce limit, surface is valid, path continues, and SHARC is enabled, then query the SHaRC cache.
-        bool atBounceLimit = (i + 1 == pc.maxBounces);
+        bool atBounceLimit = (i + 2 == pc.maxBounces);
         bool continuingSurface = payload.surfaceValid != 0 && payload.throughput.b >= 0.f && payload.pdf > 0.f;
 
         if (atBounceLimit && continuingSurface && surfaceHitCount >= 2 && (pc.flags & EngineStateFlags::SHARC) != 0)

@@ -39,6 +39,7 @@ static_assert(offsetof(PushConstantsDownrez, nextLayer) == 24);
 static_assert(offsetof(PushConstantsSelection, firstBounce) == 24);
 static_assert(offsetof(PushConstantsSelection, imageSize) == 32);
 static_assert(offsetof(PushConstantsSelection, budget) == 44);
+static_assert(offsetof(PushConstantsSelection, imageSet) == 68);
 static_assert(sizeof(PushConstantsSelection) == 72);
 static_assert(sizeof(SparsePixel) == 4);
 static_assert(offsetof(SparsePixelList, pixels) == 4);
@@ -998,6 +999,7 @@ void Engine::updateSharc(VkCommandBuffer commandBuffer) {
 	// 	(_renderExtent.height + SHARC_UPDATE_TILE_SIZE - 1) / SHARC_UPDATE_TILE_SIZE, 1);
 
 	// Sparse pathtracing dispatch (NEW, with selection.slang)
+	assert(_pcpt.firstBounce != 0 && _pcpt.sparsePixels != 0);
 	uint32_t maxSparse = std::min<uint32_t>(_renderExtent.width * _renderExtent.height, SPARSE_PIXEL_CAPACITY);
 	_dispatchTable.cmdTraceRaysKHR(commandBuffer, &_sharcUpdateRayGenerationRegion, &_sharcUpdateMissRegion, &_sharcUpdateHitRegion, &_sharcUpdateCallRegion,
 		maxSparse, 1, 1);
@@ -1439,9 +1441,14 @@ void Engine::initPipelineSelection() {
 	VkShaderModule module = util::loadShaderModule("./build/shaders/selection.spv", _device);
 
 	VkDeviceSize imageStride = _imageHeapLayout.stride;
+	constexpr uint32_t imageSetOffset = offsetof(PushConstantsSelection, imageSet);
 
 	std::array mappings = {
-		heapMapping(0, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, 0, imageStride),
+		frameImageMapping(0, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, imageSetOffset, 0 * imageStride, imageStride), // radiance score
+		frameImageMapping(1, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 1 * imageStride, imageStride), // albedo-emission
+		frameImageMapping(2, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 2 * imageStride, imageStride), // metallic transmission ior
+		frameImageMapping(3, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 3 * imageStride, imageStride), // linear dpeth
+		frameImageMapping(4, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 4 * imageStride, imageStride), // nor / roughess
 	};
 
 	VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo{ .sType = VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT };
@@ -1517,6 +1524,7 @@ void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 	pc.imageSize[0] = _renderExtent.width;
 	pc.imageSize[1] = _renderExtent.height;
 	pc.frameNum = _totalFrames;
+	pc.imageSet = _totalFrames % FRAME_IMAGE_SETS;
 	pc.budget = float(_renderExtent.width * _renderExtent.height) / 16.f;
 	pc.firstBounce = frame._firstBounceBuffer.address;
 
@@ -2077,6 +2085,8 @@ void Engine::draw() {
 	_pcpt.totalFrames = _totalFrames;
 	_pcpt.hashMap = hashMap.hashMapUniformBuffer.address;
 	_pcpt.sparsePixels = getCurrFrame()._sparsePixelBuffer.address;
+	_pcpt.firstBounce = getCurrFrame()._firstBounceBuffer.address;
+	_pcpt.imageSet = _totalFrames % FRAME_IMAGE_SETS;
 
 	SharcConfig config{};
 	config.sceneScale = _sharcSceneScale;

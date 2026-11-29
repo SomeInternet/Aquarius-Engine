@@ -7,12 +7,6 @@
 #define BLOCK_Y 8
 #define GROUP_SIZE (BLOCK_X * BLOCK_Y)
 
-// matching writeImageDesciptor
-#define IMG_NORMAL_ROUGHNESS 3
-#define IMG_VIEW_DEPTH 4
-#define IMG_ALBEDO_METALLIC 8
-#define IMG_SCORE 9
-
 // for float atomic additin (fit for 32 bit atm)
 #define INTIFIED_SCORE_SCALE 1024.0f
 
@@ -35,10 +29,14 @@ struct PushConstantsSelection {
     float roughnessMax; // treat as diffuse if above this factor
     uint32_t applySpecularHeuristics; // 0 to uniform threshold every pixell
     uint32_t applyBalancing; // 0 to skip bugeting, just for debugging
+    uint imageSet;
 }
 
-[[vk::binding(0, 0)]]
-RWTexture2D<float4> engineImages[];
+[[vk::binding(0, 0)]] RWTexture2D<float4> radianceScoreImage; // .w = score
+[[vk::binding(1, 0)]] Texture2D<float4> albedoEmissionImage;
+[[vk::binding(2, 0)]] Texture2D<float4> metallicTransmissionIorImage;
+[[vk::binding(3, 0)]] Texture2D<float> depthImage;
+[[vk::binding(4, 0)]] Texture2D<float4> normalRoughnessImage;
 
 [[vk::push_constant]]
 PushConstantsSelection pc;
@@ -58,7 +56,7 @@ inline float3 viewDirFromPixel(uint2 px) {
 };
 
 inline float3 sampleStartingBeta(uint2 px, float3 albedo, float metallic, float roughness,
-                                 float3 normal, float3 viewDir, out bool diffuseOnly, out float3 wiWorld) {
+                                 float3 normal, float3 viewDir, float transmissiveness, float ior, out bool diffuseOnly, out float3 wiWorld) {
     diffuseOnly = false;
     wiWorld = float3(0.0f);
 
@@ -78,9 +76,9 @@ inline float3 sampleStartingBeta(uint2 px, float3 albedo, float metallic, float 
     PBR pbr = {};
     pbr.color = float4(albedo, 1.0f);
     pbr.metallicRoughness = float2(metallic, max(roughness, EPSILON));
-    pbr.transmissiveness = 0.0f;
+    pbr.transmissiveness = transmissiveness;
     pbr.etaA = 1.0f;
-    pbr.etaB = 1.5f;
+    pbr.etaB = ior;
 
     // borrowed from path tracer logic
     seed = pcg2(px) ^ pcg(pc.frameNum);
@@ -115,9 +113,9 @@ inline float3 sampleStartingBeta(uint2 px, float3 albedo, float metallic, float 
 
 // ref ORCA slides
 // compute pixel's score based on material prop (albedo, metallic, roughness), normal
-inline float computeScore(uint2 px, float3 albedo, float metallic, float roughness, float3 normal, float3 viewDir, out float3 wiWorld, out float3 startingBeta) {
+inline float computeScore(uint2 px, float3 albedo, float metallic, float roughness, float3 normal, float3 viewDir, float transmissiveness, float ior, out float3 wiWorld, out float3 startingBeta) {
     bool diffuseOnly;
-    startingBeta = sampleStartingBeta(px, albedo, metallic, roughness, normal, viewDir, diffuseOnly, wiWorld);
+    startingBeta = sampleStartingBeta(px, albedo, metallic, roughness, normal, viewDir, transmissiveness, ior, diffuseOnly, wiWorld);
     
     if (pc.applySpecularHeuristics == 0) {
         return pc.thresholdRate;
@@ -153,19 +151,24 @@ void scorePass(uint2 px: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
     if (all(px < pc.imageSize)) {
         FirstBounce fb = packFirstBounce(float3(0.0f), float3(0.0f));
 
-        float depth = engineImages[IMG_VIEW_DEPTH][px].x;
-        if (depth > 0.0f) {
-            float4 albedoMetallic = engineImages[IMG_ALBEDO_METALLIC][px];
-            float4 normalRoughness = engineImages[IMG_NORMAL_ROUGHNESS][px];
+        float depth = depthImage[px];
+        float4 albedoEmission = albedoEmissionImage[px];
+        if (depth > 0.0f && albedoEmission.w <= 0.0f) {
+            float4 metallicTransmissionIOR = metallicTransmissionIorImage[px];
+            float4 normalRoughness = normalRoughnessImage[px];
 
             float3 normal = normalize(normalRoughness.xyz);
             float3 viewDir = -viewDirFromPixel(px);
+            float ior = metallicTransmissionIOR.z + 1.0f;
 
             float3 wiWorld, beta;
-            score = computeScore(px, albedoMetallic.xyz, albedoMetallic.w, normalRoughness.w, normal, viewDir, wiWorld, beta);
+            score = computeScore(px, albedoEmission.xyz, metallicTransmissionIOR.x, normalRoughness.w, normal, viewDir, metallicTransmissionIOR.y, ior, wiWorld, beta);
             fb = packFirstBounce(wiWorld, beta);
         }
-        engineImages[IMG_SCORE][px] = float4(score, 0.0f, 0.0f, 0.0f); // uhh is there a way to prevent this
+        float4 radianceScore = radianceScoreImage[px];
+        radianceScore.w = score;
+        radianceScoreImage[px] = radianceScore;
+
         pc.firstBounce[px.y * pc.imageSize.x + px.x] = fb;
     }
 
@@ -204,7 +207,7 @@ void pickPass(uint2 px: SV_DispatchThreadID) {
         return;
     }
 
-    float score = engineImages[IMG_SCORE][px].x;
+    float score = radianceScoreImage[px].w;
     if (score <= 0.0f) {
         return;
     }

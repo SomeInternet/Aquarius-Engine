@@ -162,8 +162,9 @@ struct PushConstantsSelection {
 	float thresholdRate = 1.0f / 16.0f;
 	float mirrorMaxRate = 1.0f;
 	float roughnessMaxToConsider = 0.4f;
-	uint32_t applySpecularHeuristics = 0;
+	uint32_t applySpecularHeuristics = 1;
 	uint32_t applyBalancing = 1;
+	uint32_t imageSet = 0;
 };
 
 struct FirstBounce { uint32_t wiOct, betaRG, betaBFlags; };
