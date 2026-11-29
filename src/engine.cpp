@@ -36,6 +36,11 @@ static_assert(sizeof(PushConstantsDownrez) == 32);
 static_assert(offsetof(PushConstantsDownrez, childAdded) == 8);
 static_assert(offsetof(PushConstantsDownrez, currLayer) == 16);
 static_assert(offsetof(PushConstantsDownrez, nextLayer) == 24);
+static_assert(offsetof(PushConstantsSelection, firstBounce) == 24);
+static_assert(offsetof(PushConstantsSelection, imageSize) == 32);
+static_assert(offsetof(PushConstantsSelection, budget) == 44);
+static_assert(offsetof(PushConstantsSelection, imageSet) == 68);
+static_assert(sizeof(PushConstantsSelection) == 72);
 static_assert(sizeof(SparsePixel) == 4);
 static_assert(offsetof(SparsePixelList, pixels) == 4);
 static_assert(sizeof(SparsePixelList) == 4 + 4 * SPARSE_PIXEL_CAPACITY);
@@ -977,10 +982,6 @@ void Engine::createSharcBuffers() {
 void Engine::updateSharc(VkCommandBuffer commandBuffer) {
 	auto &configBuffer = getCurrFrame()._sharcConfigBuffer;
 
-	auto& sparsePixelBuffer = getCurrFrame()._sparsePixelBuffer;
-	const auto* pixels = static_cast<const SparsePixelList*>(sparsePixelBuffer.info.pMappedData);
-	const uint32_t rayCount = pixels->count;
-
 	PushDataSharc push{};
 	push.pathtracer = _pcpt;
 	push.hashEntriesAddress = _sharcHashEntries.address;
@@ -994,9 +995,16 @@ void Engine::updateSharc(VkCommandBuffer commandBuffer) {
 	pushData.data = { &push, sizeof(push) };
 	_dispatchTable.cmdPushDataEXT(commandBuffer, &pushData);
 
-	// Sparse pathtracing dispatch
+	// Sparse pathtracing dispatch (OLD)
+	// _dispatchTable.cmdTraceRaysKHR(commandBuffer, &_sharcUpdateRayGenerationRegion, &_sharcUpdateMissRegion, &_sharcUpdateHitRegion, &_sharcUpdateCallRegion,
+	// 	(_renderExtent.width + SHARC_UPDATE_TILE_SIZE - 1) / SHARC_UPDATE_TILE_SIZE,
+	// 	(_renderExtent.height + SHARC_UPDATE_TILE_SIZE - 1) / SHARC_UPDATE_TILE_SIZE, 1);
+
+	// Sparse pathtracing dispatch (NEW, with selection.slang)
+	assert(_pcpt.firstBounce != 0 && _pcpt.sparsePixels != 0);
+	uint32_t maxSparse = std::min<uint32_t>(_renderExtent.width * _renderExtent.height, SPARSE_PIXEL_CAPACITY);
 	_dispatchTable.cmdTraceRaysKHR(commandBuffer, &_sharcUpdateRayGenerationRegion, &_sharcUpdateMissRegion, &_sharcUpdateHitRegion, &_sharcUpdateCallRegion,
-		rayCount, 1, 1);
+		maxSparse, 1, 1);
 }
 
 void Engine::initPipelineResolve() {
@@ -1431,6 +1439,149 @@ void Engine::initPipelinePost() {
 	_deletionQueue.push([this]() {vkDestroyPipeline(_device, _pipelinePost, nullptr); });
 }
 
+void Engine::initPipelineSelection() {
+	VkShaderModule module = util::loadShaderModule("./build/shaders/selection.spv", _device);
+
+	VkDeviceSize imageStride = _imageHeapLayout.stride;
+	constexpr uint32_t imageSetOffset = offsetof(PushConstantsSelection, imageSet);
+
+	std::array mappings = {
+		frameImageMapping(0, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, imageSetOffset, 0 * imageStride, imageStride), // radiance score
+		frameImageMapping(1, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 1 * imageStride, imageStride), // albedo-emission
+		frameImageMapping(2, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 2 * imageStride, imageStride), // metallic transmission ior
+		frameImageMapping(3, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 3 * imageStride, imageStride), // linear dpeth
+		frameImageMapping(4, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 4 * imageStride, imageStride), // nor / roughess
+	};
+
+	VkShaderDescriptorSetAndBindingMappingInfoEXT mappingInfo{ .sType = VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT };
+	mappingInfo.mappingCount = mappings.size();
+	mappingInfo.pMappings = mappings.data();
+
+	VkPipelineCreateFlags2CreateInfo flags{ .sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO };
+	flags.flags = VK_PIPELINE_CREATE_2_DESCRIPTOR_HEAP_BIT_EXT;
+
+	VkPipelineShaderStageCreateInfo shaderStage{ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+	shaderStage.pNext = &mappingInfo;
+	shaderStage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+	shaderStage.module = module;
+
+	VkComputePipelineCreateInfo pipelineInfo{ .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+	pipelineInfo.pNext = &flags;
+	pipelineInfo.layout = VK_NULL_HANDLE;
+
+	shaderStage.pName = "scorePass";
+	pipelineInfo.stage = shaderStage;
+	VK_CHECK(vkCreateComputePipelines(_device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &_pipelineSelectionScore));
+
+	shaderStage.pName = "pickPass";
+	pipelineInfo.stage = shaderStage;
+	VK_CHECK(vkCreateComputePipelines(_device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &_pipelineSelectionPick));
+
+	vkDestroyShaderModule(_device, module, nullptr);
+
+	_deletionQueue.push([this]() {
+		vkDestroyPipeline(_device, _pipelineSelectionScore, nullptr);
+		vkDestroyPipeline(_device, _pipelineSelectionPick, nullptr);
+	});
+}
+
+void Engine::updateSelection(VkCommandBuffer commandBuffer) {
+	auto &frame = getCurrFrame();
+
+	// memory barrier before reset in case prev frame is still using the buffers
+	{
+		VkMemoryBarrier2 barrier{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+		barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+		barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+		barrier.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+		VkDependencyInfo dep{ .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+		dep.memoryBarrierCount = 1;
+		dep.pMemoryBarriers = &barrier;
+		vkCmdPipelineBarrier2(commandBuffer, &dep);
+	}
+
+	// reset score total & list count
+	vkCmdFillBuffer(commandBuffer, frame._selectionStateBuffer.buffer, 0, sizeof(SelectionState), 0);
+	vkCmdFillBuffer(commandBuffer, frame._sparsePixelBuffer.buffer, offsetof(SparsePixelList, count), sizeof(uint32_t), 0);
+
+	// fills visible to pass A
+	{
+		VkMemoryBarrier2 barrier{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+		barrier.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+		barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+		barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+		VkDependencyInfo dep{ .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+		dep.memoryBarrierCount = 1;
+		dep.pMemoryBarriers = &barrier;
+		vkCmdPipelineBarrier2(commandBuffer, &dep);
+	}
+
+	// filling push constants (used for both passes)
+	PushConstantsSelection pc{};
+	pc.cam = frame._cameraBuffer.address;
+	pc.state = frame._selectionStateBuffer.address;
+	pc.sparsePixels = frame._sparsePixelBuffer.address;
+	pc.imageSize[0] = _renderExtent.width;
+	pc.imageSize[1] = _renderExtent.height;
+	pc.frameNum = _totalFrames;
+	pc.imageSet = _totalFrames % FRAME_IMAGE_SETS;
+	pc.budget = float(_renderExtent.width * _renderExtent.height) / 16.f;
+	pc.firstBounce = frame._firstBounceBuffer.address;
+
+	pc.applySpecularHeuristics = _selSpecularHeuristics ? 1u : 0u;
+	pc.applyBalancing = _selBalancing ? 1u : 0u;
+	pc.thresholdRate = _selThresholdRate;
+	pc.mirrorMaxRate = _selMirrorMaxRate;
+	pc.roughnessMaxToConsider = _selRoughnessMax;
+
+	VkPushDataInfoEXT pushData{ .sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT };
+	pushData.offset = 0;
+	pushData.data = { &pc, sizeof(pc) };
+
+	const uint32_t groupsX = (_renderExtent.width + 7) / 8;
+	const uint32_t groupsY = (_renderExtent.height + 7) / 8;
+
+	// dispatch pass A (score + sum)
+	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, _pipelineSelectionScore);
+	_dispatchTable.cmdPushDataEXT(commandBuffer, &pushData);
+	vkCmdDispatch(commandBuffer, groupsX, groupsY, 1);
+
+	// pass A results visible to pass B
+	{
+		VkMemoryBarrier2 barrier{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };	
+		barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+		barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+
+		VkDependencyInfo dep{ .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+		dep.memoryBarrierCount = 1;
+		dep.pMemoryBarriers = &barrier;
+		vkCmdPipelineBarrier2(commandBuffer, &dep);
+	}
+
+	// dispatch pass B (balance, pixel picking, write)
+	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, _pipelineSelectionPick);
+	_dispatchTable.cmdPushDataEXT(commandBuffer, &pushData);
+	vkCmdDispatch(commandBuffer, groupsX, groupsY, 1);
+
+	// sparsepixelbuffer visible to path tracer
+	{
+		VkMemoryBarrier2 barrier{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+		barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+		barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+		barrier.dstStageMask = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_HOST_BIT;
+		barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_HOST_READ_BIT;
+
+		VkDependencyInfo dep{ .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+		dep.memoryBarrierCount = 1;
+		dep.pMemoryBarriers = &barrier;
+		vkCmdPipelineBarrier2(commandBuffer, &dep);
+	}
+}
+
 void Engine::initGPUHashMaps() {
 	for (int i = 0; i < FRAMES_IN_FLIGHT; ++i) _hashMaps.emplace_back(_allocator);
 
@@ -1444,16 +1595,25 @@ void Engine::createSparsePixelBuffers() {
 	for (auto& frame : _frameResources) {
 		frame._sparsePixelBuffer = _allocator.createBuffer(sizeof(SparsePixelList), 
 			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
-
 		
 		memset(frame._sparsePixelBuffer.info.pMappedData, 0, sizeof(SparsePixelList));
-
 		_allocator.flush(frame._sparsePixelBuffer);
+
+		frame._selectionStateBuffer = _allocator.createBuffer(sizeof(SelectionState),
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_CPU_TO_GPU, true);
+		memset(frame._selectionStateBuffer.info.pMappedData, 0, sizeof(SelectionState));
+		_allocator.flush(frame._selectionStateBuffer);
+
+		frame._firstBounceBuffer = _allocator.createBuffer(sizeof(FirstBounce) * SPARSE_PIXEL_CAPACITY,
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_MEMORY_USAGE_GPU_ONLY);
 	}
 
 	_deletionQueue.push([this]() {
-		for (auto& frame : _frameResources)
+		for (auto& frame : _frameResources) {
 			_allocator.destroyBuffer(frame._sparsePixelBuffer);
+			_allocator.destroyBuffer(frame._selectionStateBuffer);
+			_allocator.destroyBuffer(frame._firstBounceBuffer);
+		};
 	});
 }
 
@@ -1507,6 +1667,9 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 
 	ImGui::Text("Application average %.3f ms/frame (%.1f FPS)", 1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
 
+	float budget = float(_renderExtent.width * _renderExtent.height) / 16.f;
+	ImGui::Text("Sparse pixels: %u / %.0f budget (%.1f%%)", _sparsePixelCount, budget, 100.f * _sparsePixelCount / budget);
+
 	//Debug view to make sure the DLSS/GBuffer images are appearing properly
 	std::vector<const char *> debugViewOptions = {"Pathtraced", "Diffuse Albedo", "Specular Albedo", "Normals", "Depth", "ORCA Albedo"};
 	const char *selected = debugViewOptions[static_cast<int>(_debugView)];
@@ -1536,6 +1699,20 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 	ImGui::SliderFloat("Lens radius", &lensRadius, 0.f, 1.f);
 	if (lensRadius != _pcpt.lensRadius) _frameNum = 0;
 	_pcpt.lensRadius = lensRadius;
+
+	if (ImGui::CollapsingHeader("Pixel selection heuristics", ImGuiTreeNodeFlags_DefaultOpen)) {
+		if (ImGui::Checkbox("Specular heuristics", &_selSpecularHeuristics)) _frameNum = 0;
+		ImGui::SetItemTooltip("Off = every pixel gets the uniform threshold rate");
+
+		if (ImGui::Checkbox("Budget balancing", &_selBalancing)) _frameNum = 0;
+		ImGui::SetItemTooltip("Off = skip rescaling scores to the budget (debug)");
+
+		ImGui::BeginDisabled(!_selSpecularHeuristics);
+		if (ImGui::SliderFloat("Threshold rate", &_selThresholdRate, 0.f, 1.f, "%.4f")) _frameNum = 0;
+		if (ImGui::SliderFloat("Mirror max rate", &_selMirrorMaxRate, 0.f, 1.f)) _frameNum = 0;
+		if (ImGui::SliderFloat("Roughness max", &_selRoughnessMax, 0.01f, 1.f)) _frameNum = 0;
+		ImGui::EndDisabled();
+	}
 
 	if (ImGui::Checkbox("SHaRC enabled", &_sharcEnabled)) _frameNum = 0;
 	if (ImGui::Checkbox("SHaRC bounce heat map", &_sharcHeatmap)) _frameNum = 0;
@@ -1795,6 +1972,9 @@ void Engine::draw() {
 
 	VK_CHECK(vkWaitForFences(_device, 1, &currFrame._renderFence, true, 1000000000)); //Wait for 1 fence (the fence of the current frame) for up to 1 second
 	
+	_allocator.invalidate(currFrame._sparsePixelBuffer, offsetof(SparsePixelList, count), sizeof(uint32_t));
+	_sparsePixelCount = static_cast<SparsePixelList *>(currFrame._sparsePixelBuffer.info.pMappedData)->count;
+	
 	//Get image from swapchain
 	uint32_t swapChainImageIndex;
 
@@ -1882,6 +2062,7 @@ void Engine::draw() {
 	_frameNum = 0;
 
 	rasterize(commandBuffer);
+	updateSelection(commandBuffer); // pixel picking
 
 	// Previous frame's trace may still be touching these shared buffers
 	VkMemoryBarrier2 preClear{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
@@ -1926,7 +2107,8 @@ void Engine::draw() {
 	_pcpt.totalFrames = _totalFrames;
 	_pcpt.hashMap = hashMap.hashMapUniformBuffer.address;
 	_pcpt.sparsePixels = getCurrFrame()._sparsePixelBuffer.address;
-	_pcpt.imageSet = _totalFrames % FRAME_IMAGE_SETS; //Same set the raster pass wrote this frame
+	_pcpt.firstBounce = getCurrFrame()._firstBounceBuffer.address;
+	_pcpt.imageSet = _totalFrames % FRAME_IMAGE_SETS;
 
 	SharcConfig config{};
 	config.sceneScale = _sharcSceneScale;
@@ -2152,6 +2334,7 @@ void Engine::init() {
 	initPipelineDownrez();
 	initPipelineResolve();
 	initPipelinePost();
+	initPipelineSelection();
 
 	initImgui();
 

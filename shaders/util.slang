@@ -123,6 +123,28 @@ struct SparsePixelList {
     SparsePixel pixels[SPARSE_PIXEL_CAPACITY];
 };
 
+struct FirstBounce {
+    uint wiOct;
+    uint betaRG; 
+    uint betaB; // flags
+};
+static const uint FIRST_BOUNCE_PICKED = 1u << 16;
+
+inline FirstBounce packFirstBounce(float3 wiWorld, float3 beta) {
+    half2 oct = toOctahedral(wiWorld);
+    FirstBounce fb;
+    fb.wiOct = f32tof16(float(oct.x)) | (f32tof16(float(oct.y)) << 16);
+    fb.betaRG = f32tof16(beta.r) | (f32tof16(beta.g) << 16);
+    fb.betaB = f32tof16(beta.b);
+    return fb;
+}
+inline float3 unpackWi(FirstBounce fb) {
+    return fromOctahedral(half2(f16tof32(fb.wiOct & 0xFFFF), f16tof32(fb.wiOct >> 16)));
+}
+inline float3 unpackBeta(FirstBounce fb) {
+    return float3(f16tof32(fb.betaRG & 0xFFFF), f16tof32(fb.betaRG >> 16), f16tof32(fb.betaB & 0xFFFF));
+}
+
 enum EngineStateFlags : uint32_t {
     IBL = 1 << 0,
     RAY_RECONSTRUCTION = 1 << 1,
@@ -165,6 +187,7 @@ struct PushConstantsPathtracer {
     int heatMapLod;
 
     SparsePixelList *sparsePixels;
+    FirstBounce *firstBounce;
 
     uint32_t imageSet; // Frame image set selected by the heap push-index mappings
 };

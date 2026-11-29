@@ -30,6 +30,10 @@ struct FrameResources {
 
 	//buffers for sparse pixel paths, each frame has its own buffer
 	AllocatedBuffer _sparsePixelBuffer{};
+	// for scorePass and pickPass communication (selection.slang)
+	AllocatedBuffer _selectionStateBuffer{};
+	AllocatedBuffer _firstBounceBuffer{};
+
 };
 
 struct FrameImages {
@@ -163,6 +167,9 @@ private:
 	VkPipeline _pipelineDepth;
 	VkPipeline _pipelineRaster;
 
+	VkPipeline _pipelineSelectionScore;
+	VkPipeline _pipelineSelectionPick;
+
 	VkPipeline _pipelinePathtracer;
 	VkPipeline _pipelineSharcUpdate;
 	VkPipeline _pipelineDownrez;
@@ -264,6 +271,13 @@ private:
 	uint32_t _sharcAccumulationFrameNum{ 8 };
 	uint32_t _sharcStaleFrameNumMax{ 64 };
 
+	// specular heuristics toggles
+	bool  _selSpecularHeuristics{ true };
+	bool  _selBalancing{ true };
+	float _selThresholdRate{ 1.0f / 16.0f };
+	float _selMirrorMaxRate{ 1.0f };
+	float _selRoughnessMax{ 0.4f };
+
 	//Deletion queue to handle object destruction
 	//TODO: VkGuide, from which I got this implementation, mentioned a better way to do it, so that's something I might want to look into
 	DeletionQueue _deletionQueue;
@@ -302,11 +316,13 @@ private:
 	void initPipelineResolve();
 	void initPipelineRaster();
 	void initPipelinePost();
+	void initPipelineSelection();
 
 	void createSharcBuffers();
 	void updateSharc(VkCommandBuffer commandBuffer);
 	void resolveSharc(VkCommandBuffer commandBuffer);
 	void downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap);
+	void updateSelection(VkCommandBuffer commandBuffer);
 
 	void createSparsePixelBuffers();
 
@@ -322,6 +338,7 @@ private:
 	uint32_t _frameNum{ 0 };
 	bool _resize{ false };
 	bool _minimized{ false };
+	uint32_t _sparsePixelCount = 0;
 
 	//Helpers
 	inline FrameResources &getCurrFrame() { return _frameResources[_totalFrames % FRAMES_IN_FLIGHT]; }
