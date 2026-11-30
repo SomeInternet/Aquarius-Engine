@@ -162,20 +162,18 @@ struct CameraData {
     float3 camRight;
     float3 camUp;
 
+    float2 jitter;
+    float2 clipJitter;
     float fov;
 };
 
 struct PushConstantsPathtracer {
-    float3 camPos;
-    float3 camForward;
-    float3 camRight;
-    float3 camUp;
+    CameraData *cam;
 
     RaytracingAccelerationStructure *tlas;
     SceneData *sceneData;
     HashMap *hashMap;
 
-    float fov;
     uint32_t totalFrames;
     uint32_t frameNum;
     uint32_t maxBounces;

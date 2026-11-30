@@ -45,6 +45,10 @@ static_assert(sizeof(SparsePixel) == 4);
 static_assert(offsetof(SparsePixelList, pixels) == 4);
 static_assert(sizeof(SparsePixelList) == 4 + 4 * SPARSE_PIXEL_CAPACITY);
 
+#ifdef AQUARIUS_DLSS
+constexpr NVSDK_NGX_PerfQuality_Value perfQuality = NVSDK_NGX_PerfQuality_Value_DLAA;
+#endif
+
 //Helpers to, uh, help us set up the descriptors for the shaders
 static VkDescriptorSetAndBindingMappingEXT heapMapping(uint32_t binding, uint32_t set, VkSpirvResourceTypeFlagsEXT mask, 
 	VkDeviceSize heapOffset, VkDeviceSize heapArrayStride) {
@@ -259,20 +263,20 @@ void Engine::initVulkan() {
 	}
 
 #ifdef AQUARIUS_DLSS
-	NVSDK_NGX_VULKAN_Init_with_ProjectID(PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, PROJECT_VERSION, L"./build/ngx",
-		_instance, _physicalDevice, _device, vkGetInstanceProcAddr, vkGetDeviceProcAddr);
+	NVSDK_NGX_CHECK(NVSDK_NGX_VULKAN_Init_with_ProjectID(PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, PROJECT_VERSION, L"./build/ngx",
+		_instance, _physicalDevice, _device, vkGetInstanceProcAddr, vkGetDeviceProcAddr));
 	bool paramsLoaded = NVSDK_NGX_SUCCEED(NVSDK_NGX_VULKAN_GetCapabilityParameters(&_ngxParams));
 
 	int denoisingAvailable = 0;
-	auto result = _ngxParams->Get(NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &denoisingAvailable);
+	NVSDK_NGX_CHECK(_ngxParams->Get(NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &denoisingAvailable));
 
 	_rrAvailable = static_cast<bool>(denoisingAvailable);
 
-	if (NVSDK_NGX_SUCCEED(result) && denoisingAvailable) {
+	if (denoisingAvailable) {
 		//TODO: Enable ray reconstruction
 		_rrAvailable = true;
 	}
-	else if (NVSDK_NGX_SUCCEED(result) && !denoisingAvailable) {
+	else if (!denoisingAvailable) {
 		//TODO: Add more debug messages here
 		std::cout << "DLSS Denoising unavailable on this device!" << std::endl;
 
@@ -284,6 +288,7 @@ void Engine::initVulkan() {
 		NVSDK_NGX_Result ResultMinDriverVersionMajor = _ngxParams->Get(NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor, &minDriverVersionMajor);
 		NVSDK_NGX_Result ResultMinDriverVersionMinor = _ngxParams->Get(NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor, &minDriverVersionMinor);
 
+		//TODO: Clean this up
 		if (NVSDK_NGX_SUCCEED(resultUpdatedDriver) && needsUpdatedDriver) {
 			std::cout << "Outdated driver!" << std::endl;
 
@@ -294,7 +299,6 @@ void Engine::initVulkan() {
 	}
 
 	if (paramsLoaded) _deletionQueue.push([this]() {
-		if (_rrAvailable) NVSDK_NGX_VULKAN_ReleaseFeature(_ngxRrHandle);
 		NVSDK_NGX_VULKAN_DestroyParameters(_ngxParams);
 		NVSDK_NGX_VULKAN_Shutdown1(_device);
 		});
@@ -517,8 +521,31 @@ void Engine::initSyncStructures() {
 		});
 }
 
+//Gonna leave it to me elsewhere to guard calls to this and destroyDLSSFeature() w/ checks that rr is available...
 void Engine::createDLSSFeature() {
-	//TODO
+
+	NVSDK_NGX_DLSSD_Create_Params params{};
+	params.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
+	params.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;
+	params.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW; //Rasterized depth
+	params.InWidth = _renderExtent.width;
+	params.InHeight = _renderExtent.height;
+	params.InTargetWidth = _swapChainExtent.width;
+	params.InTargetHeight = _swapChainExtent.height;
+	params.InPerfQualityValue = perfQuality;
+	params.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+
+	_allocator.immediateSubmit([&](VkCommandBuffer commandBuffer) {
+		NVSDK_NGX_CHECK(NGX_VULKAN_CREATE_DLSSD_EXT1(_device, commandBuffer, 1, 1, &_ngxRrHandle, _ngxParams, &params));
+		});
+}
+
+void Engine::destroyDLSSFeature() {
+	vkDeviceWaitIdle(_device);
+
+	if (_ngxRrHandle) NVSDK_NGX_VULKAN_ReleaseFeature(_ngxRrHandle);
+	_ngxRrHandle = nullptr;
+
 }
 
 void Engine::updateRenderExtent() {
@@ -526,7 +553,7 @@ void Engine::updateRenderExtent() {
 	uint32_t optWidth, optHeight, minWidth, minHeight, maxWidth, maxHeight = 0;
 	float sharpness = 0.f;
 
-	NGX_DLSS_GET_OPTIMAL_SETTINGS(_ngxParams, _vkbData.swapChain.extent.width, _vkbData.swapChain.extent.height, NVSDK_NGX_PerfQuality_Value_MaxQuality,
+	NGX_DLSSD_GET_OPTIMAL_SETTINGS(_ngxParams, _vkbData.swapChain.extent.width, _vkbData.swapChain.extent.height, perfQuality,
 		&optWidth, &optHeight, &maxWidth, &maxHeight, &minWidth, &minHeight, &sharpness);
 	//_renderExtent.width = optWidth;
 	//_renderExtent.height = optHeight;
@@ -1156,7 +1183,7 @@ void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
 }
 
 void Engine::resolveSharc(VkCommandBuffer commandBuffer) {
-	const glm::vec3 cameraPosition = _pcpt.camPos;
+	const glm::vec3 cameraPosition = _cameraData.camPos;
 	if (!_sharcCameraInitialized) {
 		_sharcCameraPositionPrev = cameraPosition;
 		_sharcCameraInitialized = true;
@@ -1329,7 +1356,6 @@ void Engine::initPipelineRaster() {
 	VkFormat colorAttachmentFormat = VK_FORMAT_R8G8B8A8_UNORM;
 
 	std::array colorAttachmentFormats = {
-		FRAME_IMAGE_FORMATS[0], //Radiance
 		FRAME_IMAGE_FORMATS[1], //Albedo-emission
 		FRAME_IMAGE_FORMATS[2], //Metallic, emission, IOR
 		FRAME_IMAGE_FORMATS[3], //Linear depth
@@ -1690,15 +1716,17 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 	if (maxBounces != _pcpt.maxBounces) _frameNum = 0;
 	_pcpt.maxBounces = maxBounces;
 
-	float focusDist = _pcpt.focusDist;
-	ImGui::SliderFloat("Focus distance", &focusDist, 1.f, 20.f);
-	if (focusDist != _pcpt.focusDist) _frameNum = 0;
-	_pcpt.focusDist = focusDist;
+	//float focusDist = _pcpt.focusDist;
+	//ImGui::SliderFloat("Focus distance", &focusDist, 1.f, 20.f);
+	//if (focusDist != _pcpt.focusDist) _frameNum = 0;
+	//_pcpt.focusDist = focusDist;
 
-	float lensRadius = _pcpt.lensRadius;
-	ImGui::SliderFloat("Lens radius", &lensRadius, 0.f, 1.f);
-	if (lensRadius != _pcpt.lensRadius) _frameNum = 0;
-	_pcpt.lensRadius = lensRadius;
+	//float lensRadius = _pcpt.lensRadius;
+	//ImGui::SliderFloat("Lens radius", &lensRadius, 0.f, 1.f);
+	//if (lensRadius != _pcpt.lensRadius) _frameNum = 0;
+	//_pcpt.lensRadius = lensRadius;
+
+	ImGui::Checkbox("Enable DLSS", &_dlssEnabled);
 
 	if (ImGui::CollapsingHeader("Pixel selection heuristics", ImGuiTreeNodeFlags_DefaultOpen)) {
 		if (ImGui::Checkbox("Specular heuristics", &_selSpecularHeuristics)) _frameNum = 0;
@@ -1754,7 +1782,18 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 	vkCmdEndRendering(commandBuffer);
 }
 
-void Engine::rasterize(VkCommandBuffer commandBuffer) {
+static float halton(uint32_t i, uint32_t b) {
+	float f = 1.f;
+	float r = 0.f;
+	while (i) {
+		f /= b;
+		r += f * (i % b);
+		i /= b;
+	}
+	return r;
+}
+
+void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	VkViewport viewport{};
 	viewport.x = 0;
 	viewport.y = static_cast<float>(_renderExtent.height);
@@ -1774,6 +1813,14 @@ void Engine::rasterize(VkCommandBuffer commandBuffer) {
 
 	//Shift last frame's view-projection into prev, compute the new one, and upload to this frame's buffer
 	_camera.toCameraData(_cameraData, float(_renderExtent.width) / float(_renderExtent.height));
+
+	//TODO: understand this better
+	float scale = float(_swapChainExtent.width) / float(_renderExtent.width);
+	uint32_t phases = std::max(32u, static_cast<uint32_t>(8.f * scale * scale));
+	uint32_t idx = _totalFrames % phases + 1;
+	_cameraData.jitter = glm::vec2(halton(idx, 2) - .5f, halton(idx, 3) - .5f);
+	_cameraData.clipJitter = (glm::vec2(2.f) * _cameraData.jitter) / glm::vec2(_renderExtent.width, -_renderExtent.height);
+
 	memcpy(currFrame._cameraBuffer.info.pMappedData, &_cameraData, sizeof(CameraData));
 	_allocator.flush(currFrame._cameraBuffer);
 
@@ -1826,6 +1873,7 @@ void Engine::rasterize(VkCommandBuffer commandBuffer) {
 			pc.instanceIdx = instanceIdx;
 			pc.posBuffer = subMesh.posBuffer.address;
 			pc.instances = currInstanceBuffer;
+			pc.flags = flags;
 
 			VkPushDataInfoEXT pushData{ .sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT };
 			pushData.offset = 0;
@@ -1865,12 +1913,11 @@ void Engine::rasterize(VkCommandBuffer commandBuffer) {
 	std::array<VkImageMemoryBarrier2, RASTER_GBUFFER_SIZE + 1> preRasterAttachmentBarriers;
 	preRasterAttachmentBarriers.fill(preRasterAttachmentBarrier);
 
-	preRasterAttachmentBarriers[0].image = frameImages._radianceScoreImage.image;
-	preRasterAttachmentBarriers[1].image = frameImages._albedoEmissionImage.image;
-	preRasterAttachmentBarriers[2].image = frameImages._metallicTransmissionIorImage.image;
-	preRasterAttachmentBarriers[3].image = frameImages._linearDepthImage.image;
-	preRasterAttachmentBarriers[4].image = frameImages._normalRoughnessImage.image;
-	preRasterAttachmentBarriers[5].image = frameImages._motionVectorImage.image;
+	preRasterAttachmentBarriers[0].image = frameImages._albedoEmissionImage.image;
+	preRasterAttachmentBarriers[1].image = frameImages._metallicTransmissionIorImage.image;
+	preRasterAttachmentBarriers[2].image = frameImages._linearDepthImage.image;
+	preRasterAttachmentBarriers[3].image = frameImages._normalRoughnessImage.image;
+	preRasterAttachmentBarriers[4].image = frameImages._motionVectorImage.image;
 
 	preRasterAttachmentBarriers[RASTER_GBUFFER_SIZE] = preRasterDepthBarrier;
 
@@ -1888,7 +1935,6 @@ void Engine::rasterize(VkCommandBuffer commandBuffer) {
 	VkClearValue gbufferClear{};
 
 	std::array colorAttachmentInfos = {
-		init::renderingAttachmentInfo(frameImages._radianceScoreImage.imageView, &gbufferClear, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
 		init::renderingAttachmentInfo(frameImages._albedoEmissionImage.imageView, &gbufferClear, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
 		init::renderingAttachmentInfo(frameImages._metallicTransmissionIorImage.imageView, &gbufferClear, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
 		init::renderingAttachmentInfo(frameImages._linearDepthImage.imageView, &gbufferClear, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
@@ -1924,6 +1970,7 @@ void Engine::rasterize(VkCommandBuffer commandBuffer) {
 			pc.prevInstances = prevInstanceBuffer;
 			pc.materialIdx = subMesh.materialIdx;
 			pc.materials = _scene.materialBuffer.address;
+			pc.flags = flags;
 
 			VkPushDataInfoEXT pushData{ .sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT };
 			pushData.offset = 0;
@@ -1953,12 +2000,11 @@ void Engine::rasterize(VkCommandBuffer commandBuffer) {
 	std::array<VkImageMemoryBarrier2, RASTER_GBUFFER_SIZE> postRasterAttachmentBarriers;
 	postRasterAttachmentBarriers.fill(postRasterAttachmentBarrier);
 
-	postRasterAttachmentBarriers[0].image = frameImages._radianceScoreImage.image;
-	postRasterAttachmentBarriers[1].image = frameImages._albedoEmissionImage.image;
-	postRasterAttachmentBarriers[2].image = frameImages._metallicTransmissionIorImage.image;
-	postRasterAttachmentBarriers[3].image = frameImages._linearDepthImage.image;
-	postRasterAttachmentBarriers[4].image = frameImages._normalRoughnessImage.image;
-	postRasterAttachmentBarriers[5].image = frameImages._motionVectorImage.image;
+	postRasterAttachmentBarriers[0].image = frameImages._albedoEmissionImage.image;
+	postRasterAttachmentBarriers[1].image = frameImages._metallicTransmissionIorImage.image;
+	postRasterAttachmentBarriers[2].image = frameImages._linearDepthImage.image;
+	postRasterAttachmentBarriers[3].image = frameImages._normalRoughnessImage.image;
+	postRasterAttachmentBarriers[4].image = frameImages._motionVectorImage.image;
 
 	VkDependencyInfo postRasterDependency{ .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	postRasterDependency.imageMemoryBarrierCount = postRasterAttachmentBarriers.size();
@@ -1971,6 +2017,20 @@ void Engine::draw() {
 	FrameResources &currFrame = getCurrFrame();
 
 	VK_CHECK(vkWaitForFences(_device, 1, &currFrame._renderFence, true, 1000000000)); //Wait for 1 fence (the fence of the current frame) for up to 1 second
+
+	//Set flags
+	uint32_t flags = 0;
+	if (_sharcEnabled) flags |= SHARC;
+	if (_sharcHeatmap) flags |= SHARC_HEATMAP;
+	if (_hashMapHeatMap) flags |= EngineStateFlags::GPU_HASH_MAP_HEAT_MAP;
+	bool rrActive = false;
+#ifdef AQUARIUS_DLSS
+	rrActive = _ngxRrHandle && _dlssEnabled && !_sharcHeatmap && !_hashMapHeatMap && _debugView == EngineDebugView::PATHTRACED;
+#endif
+	if (rrActive) flags |= EngineStateFlags::RAY_RECONSTRUCTION;
+
+	_pcpt.flags = static_cast<EngineStateFlags>(flags);
+
 	
 	_allocator.invalidate(currFrame._sparsePixelBuffer, offsetof(SparsePixelList, count), sizeof(uint32_t));
 	_sparsePixelCount = static_cast<SparsePixelList *>(currFrame._sparsePixelBuffer.info.pMappedData)->count;
@@ -2012,11 +2072,14 @@ void Engine::draw() {
 	//Call the pathtracer
 	if (_camera.wasDirty()) _frameNum = 0; //Reset the frame if the camera's view or rotation changed
 
+	auto now = std::chrono::steady_clock::now();
+	auto time = std::chrono::duration<float>(now - _start).count();
+	auto microseconds = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
+	_elapsed = static_cast<double>(microseconds - _prev) / 1000.0;
+	_prev = microseconds;
+
 	if (_scene.animated) {
 		_frameNum = 0;
-
-		auto now = std::chrono::steady_clock::now();
-		auto time = std::chrono::duration<float>(now - _start).count();
 
 		uint32_t frameIdx = _totalFrames % (FRAMES_IN_FLIGHT + 1);
 
@@ -2061,7 +2124,7 @@ void Engine::draw() {
 	}
 	_frameNum = 0;
 
-	rasterize(commandBuffer);
+	rasterize(commandBuffer, _pcpt.flags);
 	updateSelection(commandBuffer); // pixel picking
 
 	// Previous frame's trace may still be touching these shared buffers
@@ -2100,7 +2163,7 @@ void Engine::draw() {
 
 	vkCmdPipelineBarrier2(commandBuffer, &postDep);
 		
-	_camera.toPushConstantsPathtracer(_pcpt);
+	_pcpt.cam = getCurrFrame()._cameraBuffer.address;
 	_pcpt.frameNum = _frameNum;
 	_pcpt.tlas = _scene.tlas.address;
 	_pcpt.sceneData = _sceneDataBuffer.address;
@@ -2115,12 +2178,6 @@ void Engine::draw() {
 	auto &configBuffer = getCurrFrame()._sharcConfigBuffer;
 	memcpy(configBuffer.info.pMappedData, &config, sizeof(config));
 	_allocator.flush(configBuffer);
-
-	uint32_t flags = 0;
-	if (_sharcEnabled) flags |= SHARC;
-	if (_sharcHeatmap) flags |= SHARC_HEATMAP;
-	if (_hashMapHeatMap) flags |= EngineStateFlags::GPU_HASH_MAP_HEAT_MAP;
-	_pcpt.flags = static_cast<EngineStateFlags>(flags);
 
 	updateSharc(commandBuffer);
 	downrezHashMap(commandBuffer, hashMap);
@@ -2148,6 +2205,71 @@ void Engine::draw() {
 	VkImageLayout swapChainLayout;
 
 	if (_debugView == EngineDebugView::PATHTRACED) {
+
+		//If DLSS RR is enabled, then do that here
+#ifdef AQUARIUS_DLSS
+		if (rrActive) {
+			auto &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
+
+			//Set up a barrier to ensure the radiance image (and accompanying guides) have been properly written to and their changes are visible
+			//TODO: Investigate to see if we can tune this barrier
+			VkMemoryBarrier2 preNgxBarrier{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+			preNgxBarrier.srcStageMask = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+			preNgxBarrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+			preNgxBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+			preNgxBarrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+			VkDependencyInfo preNgxDependency{ .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+			preNgxDependency.memoryBarrierCount = 1;
+			preNgxDependency.pMemoryBarriers = &preNgxBarrier;
+
+			vkCmdPipelineBarrier2(commandBuffer, &preNgxDependency);
+
+			auto res = [](const AllocatedImage &img, VkImageAspectFlags aspect, bool rw) {
+				return NVSDK_NGX_Create_ImageView_Resource_VK(img.imageView, img.image, { aspect, 0, 1, 0, 1 },
+					img.imageFormat, img.imageExtent.width, img.imageExtent.height, rw);
+				};
+
+			auto color = res(frameImages._radianceScoreImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
+			auto out = res(frameImages._dlssOutputImage, VK_IMAGE_ASPECT_COLOR_BIT, true);
+			auto depth = res(frameImages._hardwareDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT, false);
+			auto mv = res(frameImages._motionVectorImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
+			auto nrm = res(frameImages._normalRoughnessImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
+			auto diff = res(frameImages._diffuseAlbedoImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
+			auto spec = res(frameImages._specularAlbedoImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
+			auto shd = res(frameImages._specHitDistImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
+
+			glm::mat4 view = _camera.getView();
+			glm::mat4 proj = _camera.getProj(float(_renderExtent.width) / float(_renderExtent.height));
+
+			NVSDK_NGX_VK_DLSSD_Eval_Params e{};
+			e.pInColor = &color;  
+			e.pInOutput = &out;  
+			e.pInDepth = &depth;  
+			e.pInMotionVectors = &mv;
+			e.pInNormals = &nrm;  
+			e.pInDiffuseAlbedo = &diff;  
+			e.pInSpecularAlbedo = &spec;  
+			e.pInSpecularHitDistance = &shd;
+			e.pInWorldToViewMatrix = glm::value_ptr(view);   // no transpose
+			e.pInViewToClipMatrix = glm::value_ptr(proj);
+			e.InJitterOffsetX = _cameraData.jitter.x;
+			e.InJitterOffsetY = _cameraData.jitter.y;
+			e.InMVScaleX = float(_renderExtent.width);
+			e.InMVScaleY = -float(_renderExtent.height);
+			e.InRenderSubrectDimensions = { _renderExtent.width, _renderExtent.height };
+			e.InReset = static_cast<int>(_rrReset);
+			if (_rrReset) _rrReset = false;
+			e.InFrameTimeDeltaInMsec = static_cast<float>(_elapsed);
+
+			NVSDK_NGX_CHECK(NGX_VULKAN_EVALUATE_DLSSD_EXT(commandBuffer, _ngxRrHandle, _ngxParams, &e));
+			_rrReset = false;
+
+			_dispatchTable.cmdBindResourceHeapEXT(commandBuffer, &imageHeapBind);
+			_dispatchTable.cmdBindSamplerHeapEXT(commandBuffer, &samplerHeapBind);
+		}
+#endif
+
+		//Now do the post pass
 		//Transition the swap chain image layout for writing from the post process compute
 		util::transitionImageLayout(commandBuffer, swapChainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
 		swapChainLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -2168,7 +2290,7 @@ void Engine::draw() {
 		_dispatchTable.cmdPushDataEXT(commandBuffer, &pushDataPost);
 		vkCmdDispatch(commandBuffer, (_swapChainExtent.width + 15) / 16, (_swapChainExtent.height + 15) / 16, 1);
 	}
-	else {
+	else { //This conditional is rather...distended lol
 		//Blit the selected g-buffer image straight into the swap chain
 		const AllocatedImage *debugImage = nullptr;
 		auto &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
@@ -2281,6 +2403,11 @@ void Engine::resize() {
 	//Destroy and recreate the radiance image
 	updateRenderExtent();
 
+	if (_rrAvailable) {
+		destroyDLSSFeature();
+		createDLSSFeature();
+	}
+
 	destroyFrameImages();
 	createFrameImages();
 	initFrameImageDescriptors();
@@ -2311,6 +2438,7 @@ void Engine::init() {
 	_allocator.setCommandInfo(_queue, _immCommandBuffer, _immFence);
 
 	updateRenderExtent();
+	if (_rrAvailable) createDLSSFeature();
 	createFrameImages();
 	initDescriptorHeaps();
 
@@ -2393,6 +2521,7 @@ void Engine::cleanup() {
 
 		destroySwapChain();
 		destroyFrameImages();
+		if (_rrAvailable) destroyDLSSFeature();
 		if (_hdrLoaded) _allocator.destroyImage(_hdrImage);
 
 		_deletionQueue.flush();

@@ -32,7 +32,7 @@ void rayGeneration() {
     uint depth = 0; // track bounces (sharc)
 
     #if SHARC_QUERY
-        SharcParameters params = createSharcParams(pc.camPos, sharcConfigBuffer[0], sharcHashEntries, sharcAccumulation, sharcResolved, sharcLockBuffer);
+        SharcParameters params = createSharcParams(pc.cam->camPos, sharcConfigBuffer[0], sharcHashEntries, sharcAccumulation, sharcResolved, sharcLockBuffer);
     #endif
 
     float3 cachedRadiance = float3(0.f);

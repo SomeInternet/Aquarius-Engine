@@ -15,6 +15,8 @@ struct CameraData {
 	glm::vec3 camRight;
 	glm::vec3 camUp;
 
+	glm::vec2 jitter;
+	glm::vec2 clipJitter;
 	float fov;
 };
 
@@ -24,11 +26,11 @@ public:
 	void orbit(float x, float y);
 	void zoom(float z);
 
-	void toPushConstantsPathtracer(PushConstantsPathtracer &pc);
 	void toCameraData(CameraData &cd, float aspect);
 
 	const glm::mat4 &getView();
 	const glm::mat4 &getRot();
+	glm::mat4 getProj(float aspect) const;
 
 	void setCamera(glm::vec3 origin, float theta, float phi);
 	const glm::vec3 &getOrigin();

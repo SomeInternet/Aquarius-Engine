@@ -99,7 +99,7 @@ void rayGeneration() {
     bool updateSharc = rand() < (2.f / 3.f) && (pc.flags & EngineStateFlags::SHARC) != 0;
 
     // SHARC init
-    SharcParameters sharcParameters = createSharcParams(pc.camPos, sharcConfigBuffer[0], sharcHashEntries, sharcAccumulation, sharcResolved, sharcLockBuffer);
+    SharcParameters sharcParameters = createSharcParams(pc.cam->camPos, sharcConfigBuffer[0], sharcHashEntries, sharcAccumulation, sharcResolved, sharcLockBuffer);
     SharcState sharcState;
     SharcInit(sharcState);
 

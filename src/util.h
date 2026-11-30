@@ -16,6 +16,14 @@
 		}																																		\
 	} while (0)
 
+#define NVSDK_NGX_CHECK(x)																														\
+	do {																																		\
+		if (NVSDK_NGX_FAILED(x)) {																												\
+			std::cerr << "NVSDK NGX error at file: " << __FILE__ << ", line: " << __LINE__ << std::endl;										\
+			abort();																															\
+		}																																		\
+	} while (0)
+
 inline VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
 	VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
 	VkDebugUtilsMessageTypeFlagsEXT messageType,

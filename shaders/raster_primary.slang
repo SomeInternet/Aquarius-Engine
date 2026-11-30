@@ -39,12 +39,12 @@ struct RasterPrimaryHit {
 float3 pinholeCameraDirection(float2 samplePos, float2 imageSize) {
     float aspect = imageSize.x / imageSize.y;
     float2 ndc = float2((samplePos.x - imageSize.x / 2.f) / (imageSize.x / 2.f), (imageSize.y / 2.f - samplePos.y) / (imageSize.y / 2.f));
-    return normalize(pc.camForward + pc.camRight * tan(pc.fov / 2.f) * ndc.x * aspect + pc.camUp * tan(pc.fov / 2.f) * ndc.y);
+    return normalize(pc.cam->camForward + pc.cam->camRight * tan(pc.cam->fov / 2.f) * ndc.x * aspect + pc.cam->camUp * tan(pc.cam->fov / 2.f) * ndc.y);
 }
 
 RasterPrimaryHit loadRasterPrimaryHit(uint2 pixel, float2 imageSize) {
     RasterPrimaryHit primary = {};
-    primary.cameraDir = pinholeCameraDirection(float2(pixel) + 0.5f, imageSize);
+    primary.cameraDir = pinholeCameraDirection(float2(pixel) + select((pc.flags & EngineStateFlags::RAY_RECONSTRUCTION), .5f - pc.cam->jitter, .5f), imageSize);
 
     float4 albedoEmission = albedoEmissionImage[pixel];
     float4 metallicTransmissionIor = metallicTransmissionIorImage[pixel];
@@ -65,7 +65,7 @@ RasterPrimaryHit loadRasterPrimaryHit(uint2 pixel, float2 imageSize) {
     primary.roughness = primary.normalRoughness.w;
     // Uncovered pixels are cleared to zero.
     primary.valid = primary.depth > 0.f && primary.depth < INFINITY; // if pixel is on a surface, the depth is positive and finite distance 
-    primary.pos = pc.camPos + primary.cameraDir * primary.depth;
+    primary.pos = pc.cam->camPos + primary.cameraDir * primary.depth;
 
     primary.directLight = float3(0.f);
     primary.throughput = float3(1.f);

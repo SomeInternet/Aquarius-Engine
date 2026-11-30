@@ -19,16 +19,12 @@ struct SceneData {
 };
 
 struct PushConstantsPathtracer {
-	glm::vec3 camPos;
-	glm::vec3 camForward;
-	glm::vec3 camRight;
-	glm::vec3 camUp;
+	VkDeviceAddress cam;
 
 	VkDeviceAddress tlas;
 	VkDeviceAddress sceneData;
 	VkDeviceAddress hashMap;
 
-	float fov;
 	uint32_t totalFrames{ 0 };
 	uint32_t frameNum{ 0 };
 	uint32_t maxBounces{ 10 };
@@ -127,6 +123,8 @@ struct DepthPushConstants {
 	VkDeviceAddress instances;
 	VkDeviceAddress posBuffer;
 	int instanceIdx;
+
+	EngineStateFlags flags;
 };
 
 struct RasterPushConstants {
@@ -140,6 +138,7 @@ struct RasterPushConstants {
 
 	int materialIdx;
 	int instanceIdx;
+	EngineStateFlags flags;
 };
 
 // ==== for scoring & selection (pixel picking heuristics) === 

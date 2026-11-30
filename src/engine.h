@@ -49,10 +49,10 @@ struct FrameImages {
 	AllocatedImage _postImage{};
 
 	//TBD
-	AllocatedImage _diffuseAlbedoImage;
-	AllocatedImage _specularAlbedoImage;
-	AllocatedImage _specHitDistImage;
-	AllocatedImage _dlssOutputImage;
+	AllocatedImage _diffuseAlbedoImage{};
+	AllocatedImage _specularAlbedoImage{};
+	AllocatedImage _specHitDistImage{};
+	AllocatedImage _dlssOutputImage{};
 
 	VkImageViewCreateInfo _radianceScoreImageInfo{};
 	VkImageViewCreateInfo _albedoEmissionImageInfo{};
@@ -102,7 +102,7 @@ constexpr int FRAME_IMAGE_SETS = FRAMES_IN_FLIGHT - 1;
 //8: ORCA albedo (+metallic?)
 //9: TODO: post
 
-constexpr uint32_t RASTER_GBUFFER_SIZE = 6;
+constexpr uint32_t RASTER_GBUFFER_SIZE = 5;
 
 constexpr std::array FRAME_IMAGE_FORMATS = {
 	VK_FORMAT_R32G32B32A32_SFLOAT, //Radiance, Score
@@ -245,13 +245,20 @@ private:
 	NVSDK_NGX_Handle *_ngxRrHandle{ nullptr };
 	VkExtent2D _renderExtent{};
 	bool _rrAvailable{ false };
+	bool _dlssEnabled{ false };
+	bool _rrReset{ false };
+
 
 	std::array<FrameImages, FRAME_IMAGE_SETS> _frameImages;
 
 	//GPU hash maps
 	std::vector<HashMap> _hashMaps;
 
+	//Timings
 	std::chrono::steady_clock::time_point _start;
+	long long _prev{ 0ll };
+	double _elapsed;
+
 	// SHaRC cache. Same entry count in every buffer; hash keys are 8 bytes and the
 	// other two records are 16. Cleared to zero, which is an empty hash slot.
 	AllocatedBuffer _sharcHashEntries;
@@ -297,6 +304,7 @@ private:
 	void initSyncStructures();
 
 	void createDLSSFeature();
+	void destroyDLSSFeature();
 	void updateRenderExtent();
 
 	void initDescriptorHeaps();
@@ -329,7 +337,7 @@ private:
 	void initGPUHashMaps();
 
 	void drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageView);
-	void rasterize(VkCommandBuffer commandBuffer);
+	void rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags);
 	void draw();
 
 	void resize();
