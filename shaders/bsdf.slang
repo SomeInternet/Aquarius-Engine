@@ -264,6 +264,16 @@ inline void evalCookTorrance(float3 wo, float3 wi, PBR pbr, out float3 bsdf, out
     }
 }
 
+// Diffuse and specular albedo guide buffers for DLSS Ray Reconstruction.
+// similar math to evalCookTorrance, but without the BSDF or PDF
+inline void evalAlbedos(float3 wo, PBR pbr, out float3 diffuse, out float3 specular) {
+    float m = pbr.metallicRoughness.x;
+    float fn = fDielectric(wo, float3(0, 0, 1), pbr.etaA, pbr.etaB).x;
+    specular = envBRDFApprox2(lerp(float3(.04f), pbr.color.xyz, m),
+                              pbr.metallicRoughness.y * pbr.metallicRoughness.y, wo.z);
+    diffuse = pbr.color.xyz * (1.f - m) * (1.f - fn);
+}
+
 // Taking a cue from Vulkan (wink)
 inline void evalCookTorrance2(float3 wo, float3 wi, PBR pbr, out float3 bsdf, inout float3 diffuse, inout float3 specular, out float pdf) {
     if (wo.z < 0.f) {

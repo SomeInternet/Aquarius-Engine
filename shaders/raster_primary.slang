@@ -6,6 +6,10 @@
 // Primary hit read from the raster G-buffer instead of tracing primary rays.
 // World position is reconstructed from the camera ray and the stored ray length.
 struct RasterPrimaryHit {
+    float3 diffuseAlbedo;
+    float3 specularAlbedo; 
+    bool specularBounce; 
+
     float3 albedo;
     float3 emission;
     bool emissive;
@@ -69,6 +73,9 @@ RasterPrimaryHit loadRasterPrimaryHit(uint2 pixel, float2 imageSize) {
     primary.hasBounce = false;
     primary.bounceOrigin = primary.pos + primary.normal * EPSILON;
     primary.bounceDir = float3(0.f);
+
+    primary.diffuseAlbedo = float3(0.f); 
+    primary.specularAlbedo = float3(0.f); 
     return primary;
 }
 
@@ -116,9 +123,7 @@ void samplePrimaryBounce(inout RasterPrimaryHit primary) {
             if (wiLight.z != 0.f) {
                 float3 bsdf;
                 float bsdfPdf;
-                float3 diffuseAlbedo = float3(0.f);
-                float3 specularAlbedo = float3(0.f);
-                evalCookTorrance2(wo, wiLight, pbr, bsdf, diffuseAlbedo, specularAlbedo, bsdfPdf);
+                evalCookTorrance(wo, wiLight, pbr, bsdf, bsdfPdf); // no need for evalCookTorrance2 because diffuseAlbedo and specularAlbedo are evaluated for all regardless
 
                 if (any(bsdf > 0.f) && shadowRayCast(primary.pos + worldNor * sign(wiLight.z) * EPSILON, ls.dir.xyz, ls.dir.w - 2.f * EPSILON))
                     primary.directLight = bsdf * ls.radiance * powerHeuristic(1, ls.pr, 1, bsdfPdf) / ls.pr;
@@ -126,11 +131,19 @@ void samplePrimaryBounce(inout RasterPrimaryHit primary) {
         }
     }
 
+    // always evaluate diffuseAlbedo and specularAlbedo for all, regardless of sampleWi or wiLight conditions
+    evalAlbedos(wo, pbr,  primary.diffuseAlbedo, primary.specularAlbedo);  
+
     // sampleWi picks random outgoing direction, and evaluates that direction's BSDF value and prob 
     float2 xi = float2(rand(), rand());
     float lobe = rand();
     float3 wi;
     bool valid = sampleWi(wo, pbr, lobe, xi, wi);
+
+    // Same diffuse-lobe probability sampleWi uses; anything above it is a specular sample
+    float fn = fDielectric(wo, float3(0, 0, 1), pbr.etaA, pbr.etaB).x;
+    float pDiffuse = (1.f - pbr.metallicRoughness.x) * (1.f - pbr.transmissiveness) * (1.f - fn);
+    primary.specularBounce = valid && lobe >= pDiffuse;
     float3 bsdf = float3(0.f);
     float pdf = 0.f;
     if (valid) evalCookTorrance(wo, wi, pbr, bsdf, pdf);
@@ -142,4 +155,3 @@ void samplePrimaryBounce(inout RasterPrimaryHit primary) {
     primary.bounceDir = normalize(mulNorTranspose(pointInfo, wi));
     primary.bounceOrigin = primary.pos + worldNor * sign(wi.z) * EPSILON;
 }
-

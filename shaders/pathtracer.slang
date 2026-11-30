@@ -21,6 +21,10 @@ void rayGeneration() {
     RasterPrimaryHit primary = loadRasterPrimaryHit(pixel, imageSize);
     samplePrimaryBounce(primary);
 
+    // write the albedos to the G-buffer
+    diffuseAlbedoImage[pixel] = float4(saturate(primary.diffuseAlbedo), 1.f);
+    specularAlbedoImage[pixel] = float4(saturate(primary.specularAlbedo), 1.f);
+
     float3 throughput = primary.throughput;
     float3 accumulatedLight = primary.directLight;
     float prevBsdfPdf = primary.pdf;
@@ -34,6 +38,9 @@ void rayGeneration() {
     float3 cachedRadiance = float3(0.f);
     bool hashMapQueried = false;
     float3 dir = primary.bounceDir; // incoming direction of the reconstruction ray
+
+    // Ray Reconstruction reads 0 as "no specular ray at this pixel": diffuse lobe, sky, emissive, no bounce
+    float specHitDist = 0.f;
 
     // The camera ray is gone. This trace is the first indirect hit.
     if (primary.valid && primary.hasBounce) {
@@ -53,6 +60,16 @@ void rayGeneration() {
         ReorderThread(hitObject);
         HitObject::Invoke<HitPayload>(tlas, hitObject, payload);
         seed = payload.seed;
+
+        // Distance of the reconstruction ray itself, not the shadow ray
+        if (primary.specularBounce) {
+            // Alpha-cut pass-through: closestHit sets hitLen but nothing scattered, so there is no real hit
+            bool alphaPassThrough = hitObject.IsHit() && payload.pdf <= 0.f && payload.throughput.b >= 0.f;
+            if (!hitObject.IsHit())
+                specHitDist = float(half.maxValue); // max finite R16_SFLOAT; the miss shader never sets hitLen
+            else if (!alphaPassThrough)
+                specHitDist = payload.hitLen;
+        }
 
         if (EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) {
             bool found = false;
@@ -120,6 +137,7 @@ void rayGeneration() {
             }
         }
     }
+    specHitDistImage[pixel] = specHitDist;
 
     if (pc.flags & EngineStateFlags::SHARC_HEATMAP) {
         accumulatedLight = depth == 0   ? float3(0.f, 0.f, 1.f)
