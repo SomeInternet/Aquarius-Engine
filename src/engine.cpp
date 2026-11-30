@@ -1766,6 +1766,9 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 		if (ImGui::Checkbox("Budget balancing", &_selBalancing)) _frameNum = 0;
 		ImGui::SetItemTooltip("Off = skip rescaling scores to the budget (debug)");
 
+		ImGui::Checkbox("Show picked pixels", &_selDebugView);
+		ImGui::SetItemTooltip("Green = picked for the sparse pass, black = not picked");
+
 		ImGui::BeginDisabled(!_selSpecularHeuristics);
 		if (ImGui::SliderFloat("Threshold rate", &_selThresholdRate, 0.f, 1.f, "%.4f")) _frameNum = 0;
 		if (ImGui::SliderFloat("Mirror max rate", &_selMirrorMaxRate, 0.f, 1.f)) _frameNum = 0;
@@ -2060,6 +2063,7 @@ void Engine::draw() {
 #endif
 	if (rrActive) flags |= EngineStateFlags::RAY_RECONSTRUCTION;
 	if (_debugNoCache) flags |= EngineStateFlags::DEBUG_NO_CACHE;
+	if (_selDebugView) flags |= EngineStateFlags::SELECTION_DEBUG;
 
 	_pcpt.flags = static_cast<EngineStateFlags>(flags);
 
@@ -2210,6 +2214,12 @@ void Engine::draw() {
 	auto &configBuffer = getCurrFrame()._sharcConfigBuffer;
 	memcpy(configBuffer.info.pMappedData, &config, sizeof(config));
 	_allocator.flush(configBuffer);
+
+	uint32_t flags = 0;
+	if (_sharcEnabled) flags |= SHARC;
+	if (_sharcHeatmap) flags |= SHARC_HEATMAP;
+	if (_hashMapHeatMap) flags |= EngineStateFlags::GPU_HASH_MAP_HEAT_MAP;
+	_pcpt.flags = static_cast<EngineStateFlags>(flags);
 
 	updateSharc(commandBuffer);
 	downrezHashMap(commandBuffer, hashMap);

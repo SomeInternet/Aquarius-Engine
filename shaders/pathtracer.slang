@@ -162,6 +162,12 @@ void rayGeneration() {
     float3 finalColor = (EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) ? cachedRadiance : accumulatedLight + cachedRadiance;
     finalColor = select(isnan(finalColor) || isinf(finalColor) || finalColor < 0.f, float3(0.f), finalColor);
     radianceImage[DispatchRaysIndex().xy] = float4(finalColor, 1.f);
+    
+    if (pc.flags & EngineStateFlags::SELECTION_DEBUG) {
+        FirstBounce fb = pc.firstBounce[pixel.y * uint(imageSize.x) + pixel.x];
+        bool picked = (fb.betaB & FIRST_BOUNCE_PICKED) != 0;
+        radianceImage[pixel] = float4(picked ? float3(0.f, 1.f, 0.f) : float3(0.f), 1.f);
+    }
 }
 
 [shader("closesthit")]
