@@ -201,7 +201,7 @@ void closestHit(inout HitPayload payload, in BuiltInTriangleIntersectionAttribut
                            .SampleLevel(samplers[NonUniformResourceIndex(material.emissionSamplerIdx + 1)], pointInfo.uv, 0.f) .rgb : 
             float3(1.f));
 
-            payload.throughput = emissionColor * material.emission[3], 1.f;
+            payload.throughput = emissionColor * material.emission[3];
             payload.throughput.b = min(-payload.throughput.b, -EPSILON);
 
             //Chance of light sampling having picked this point, for the MIS weight in raygen
