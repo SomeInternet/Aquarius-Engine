@@ -1,14 +1,14 @@
 // Holy shit, I think I love slang
 #define SHARC_UPDATE 1
-#define SHARC_QUERY 0
+#define SHARC_QUERY 1
 
 #define HASH_GRID_COMPACT 0
 #define HASH_GRID_ENABLE_64_BIT_ATOMICS 0
 
 #include "bsdf.slang"
 #include "bindings.slang"
-#include "sampling.slang"
 #include "hashmap.slang"
+#include "raster_primary.slang"
 
 #define SPARSE_TILE_SIZE 4
 
@@ -26,6 +26,7 @@ struct UpdateHitPayload
     float3 positionWorld;
     float3 normalWorld;
     uint surfaceValid;
+    float roughness;
 
     // Unweighted local radiance, reset for each SHARC segment.
     float3 sharcLocalRadiance;
@@ -55,34 +56,47 @@ inline uint2 pickSparsePixel(uint2 imageSize) {
 
 [shader("raygeneration")]
 void rayGeneration() {
+
+    uint listIndex = DispatchRaysIndex().x;
+    if (listIndex >= min(pc.sparsePixels->count, SPARSE_PIXEL_CAPACITY)) {
+        return;
+    }
+
+    SparsePixel sp = pc.sparsePixels->pixels[listIndex];
+    uint2 pixel = uint2(uint(sp.x), uint(sp.y));
+
     uint2 imageSize;
     radianceImage.GetDimensions(imageSize.x, imageSize.y);
-
-    if (any(DispatchRaysIndex().xy * SPARSE_TILE_SIZE >= imageSize)) // origin of tile outside image
+    if (any(pixel >= imageSize) || pc.maxBounces < 2) {
         return;
+    }
 
-    // Choose one pixel per tile, including partial tiles at right/bottom edges.
-    float2 samplePos = pickSparsePixel(imageSize);
+    seed = pcg2(pixel) ^ pcg(pc.totalFrames ^ 0x9E3779B9u);
 
-    seed = pcg2(uint2(samplePos)) ^ pcg(pc.totalFrames);
+    FirstBounce first = pc.firstBounce[pixel.y * imageSize.x + pixel.x];
+    float3 wi = unpackWi(first);
+    // if pass A no vlaid sample
+    if (all(wi == 0.0f)) {
+        return;
+    }
+    RasterPrimaryHit primary = loadRasterPrimaryHit(pixel, float2(imageSize));
+    samplePrimaryBounce(primary);
+    // Misses return, different from pathtracer.slang
+    if (!primary.valid) return;
+    
+    float3 nor = normalize(primary.normal);
+    if (dot(nor, primary.cameraDir) > 0.0f) {
+      nor = -nor;
+    };
 
     RayDesc ray;
-    {
-        float2 imageSizeFloat = float2(imageSize);
-        float aspect = imageSizeFloat.x / imageSizeFloat.y;
-        float2 ndc = float2((samplePos.x - imageSizeFloat.x / 2.f) / (imageSizeFloat.x / 2.f), (imageSizeFloat.y / 2.f - samplePos.y) / (imageSizeFloat.y / 2.f));
-        float3 dir = normalize(pc.camForward + pc.camRight * tan(pc.fov / 2.f) * ndc.x * aspect + pc.camUp * tan(pc.fov / 2.f) * ndc.y);
-
-        float2 lensSample = toDiskConcentric(float2(rand(), rand()));
-        //Get the direction of the ray by finding the point on the focus plane, subtracting the point on the lens we're sampling from, and normalizing
-        ray.Origin = pc.camPos + pc.camUp * lensSample.x * pc.lensRadius + pc.camRight * lensSample.y * pc.lensRadius;
-        ray.Direction = normalize(pc.camPos + dir * pc.focusDist / dot(dir, pc.camForward) - ray.Origin);
-    }
-    ray.TMin = EPSILON; // Avoid self-intersection
+    ray.Origin = primary.pos + nor * sign(dot(wi, nor)) * EPSILON;
+    ray.Direction = wi;
+    ray.TMin = EPSILON;
     ray.TMax = INFINITY;
 
-    // All sparse paths populate ORCA; ~67%  update SHaRC
-    bool updateSharc = rand() < (2.f / 3.f);
+    // All sparse paths populate ORCA; ~67% update SHaRC when enabled.
+    bool updateSharc = rand() < (2.f / 3.f) && (pc.flags & EngineStateFlags::SHARC) != 0;
 
     // SHARC init
     SharcParameters sharcParameters = createSharcParams(pc.camPos, sharcConfigBuffer[0], sharcHashEntries, sharcAccumulation, sharcResolved, sharcLockBuffer);
@@ -90,20 +104,22 @@ void rayGeneration() {
     SharcInit(sharcState);
 
     UpdateHitPayload payload = {};
-    uint surfaceHitCount = 0;
+    uint surfaceHitCount = 1; // gbuffer counts as firsthit
 
     // View dir and pos of the first indirect hit, plus the radiance gathered past it
     float3 indirectHitDir = float3(0.f), indirectHitPos = float3(0.f);
+    float indirectHitRoughness = 1.f;
     float3 orcaThroughput = float3(1.f); // throughput past the second bounce (first indirect hit)
     float3 orcaRadiance = float3(0.f);
     float prevBsdfPdf = 0.f;
-    for (uint i = 0; i < pc.maxBounces; ++i) {
+    for (uint i = 0; i < pc.maxBounces - 1; ++i) {
         payload.seed = seed;
         payload.throughput = float3(0.f);
         payload.pdf = 0.f;
         payload.directLight = float3(0.f);
         payload.sharcLocalRadiance = float3(0.f);
         payload.surfaceValid = 0;
+        payload.roughness = 1.f;
 
         HitObject hitObject = HitObject::TraceRay(tlas, 0, 0xFF, 0, 0, 0, ray, payload);
         ReorderThread(hitObject);
@@ -127,6 +143,28 @@ void rayGeneration() {
             break;
         }
 
+        // Terminal hit: if the path is at the bounce limit, surface is valid, path continues, and SHARC is enabled, then query the SHaRC cache.
+        bool atBounceLimit = (i + 2 == pc.maxBounces);
+        bool continuingSurface = payload.surfaceValid != 0 && payload.throughput.b >= 0.f && payload.pdf > 0.f;
+
+        if (atBounceLimit && continuingSurface && surfaceHitCount >= 2 && (pc.flags & EngineStateFlags::SHARC) != 0)
+        {
+            SharcHitData terminalHit = {};
+            terminalHit.positionWorld = payload.positionWorld;
+            terminalHit.normalWorld = payload.normalWorld;
+
+            float3 tailRadiance = float3(0.f);
+            if (SharcGetCachedRadiance(sharcParameters, terminalHit, tailRadiance, false))
+            {
+                orcaRadiance += orcaThroughput * tailRadiance;
+
+                if (updateSharc)
+                    SharcUpdateMiss(sharcParameters, sharcState, tailRadiance);
+
+                break;
+            }
+        }
+
         // Valid hit
         // ORCA skips direct lighting at the first indirect hit itself.
         if (payload.surfaceValid != 0)
@@ -136,6 +174,7 @@ void rayGeneration() {
                 // Store view dir and pos of first indirect hit
                 indirectHitDir = ray.Direction;
                 indirectHitPos = payload.positionWorld;
+                indirectHitRoughness = payload.roughness;
             }
             else if (surfaceHitCount >= 2)
             {
@@ -159,7 +198,7 @@ void rayGeneration() {
             sharcHitData.positionWorld = payload.positionWorld;
             sharcHitData.normalWorld = payload.normalWorld;
 
-            // Update ORCA even if SHARC doesn't, since ORCA needs to accumulate radiance past the first indirect hit.
+            // Update ORCA even if SHARC stops updating, since ORCA needs to accumulate radiance past the first indirect hit.
             updateSharc = SharcUpdateHit(sharcParameters, sharcState, sharcHitData, payload.sharcLocalRadiance, rand());
             // if (!SharcUpdateHit(sharcParameters, sharcState, sharcHitData, payload.sharcLocalRadiance, rand()))
             //     break;
@@ -200,7 +239,7 @@ void rayGeneration() {
         uint address;
         HashMapResult result = populate(pc.hashMap->checkSumBuffer, pc.hashMap->radianceBuffer, pc.hashMap->countBuffer,
                                         pc.hashMap->childAddressBuffer, NUM_HASH_MAP_ENTRIES, indirectHitDir, indirectHitPos,
-                                        orcaRadiance, address, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP);
+                                        indirectHitRoughness, orcaRadiance, address, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP);
         if (result == HashMapResult::ENTRY_UNALLOCATED) {
             uint index;
             InterlockedAdd(pc.hashMap->finestLayer->size, 1, index);
@@ -300,6 +339,8 @@ void closestHit(inout UpdateHitPayload payload, in BuiltInTriangleIntersectionAt
         pbr.etaA = entering ? 1.f : material.ior;
         pbr.etaB = entering ? material.ior : 1.f;
     }
+
+    payload.roughness = pbr.metallicRoughness.y;
 
     float3 wo = -normalize(mulNor(pointInfo, mul(WorldToObject3x4(), float4(WorldRayDirection(), 0.f)).xyz));
     if (wo.z < EPSILON) {

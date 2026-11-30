@@ -40,12 +40,16 @@ struct PushConstantsPathtracer {
 	int32_t heatMapLod{ HASHMAP_MAX_LOD };
 
 	VkDeviceAddress sparsePixels{};
+	VkDeviceAddress firstBounce{};
+
+	uint32_t imageSet{ 0 };
 };
 
 struct PushConstantsPost {
 	uint32_t outputImageIdx;
 	uint32_t swapRedBlue;
 	EngineStateFlags flags;
+	uint32_t imageSet{ 0 };
 };
 
 // SHaRC resolve. shaders/resolve.slang PushConstantsResolve must stay in this order:
@@ -137,3 +141,31 @@ struct RasterPushConstants {
 	int materialIdx;
 	int instanceIdx;
 };
+
+// ==== for scoring & selection (pixel picking heuristics) === 
+// matching defs are in selection.slang 
+
+struct SelectionState {
+	uint32_t scoreSumFixed;
+};
+
+struct PushConstantsSelection {
+	VkDeviceAddress cam;
+	VkDeviceAddress state;
+	VkDeviceAddress sparsePixels;
+	VkDeviceAddress firstBounce;
+
+	uint32_t imageSize[2];
+	uint32_t frameNum;
+
+	float budget;
+	float thresholdRate = 1.0f / 16.0f;
+	float mirrorMaxRate = 1.0f;
+	float roughnessMaxToConsider = 0.4f;
+	uint32_t applySpecularHeuristics = 1;
+	uint32_t applyBalancing = 1;
+	uint32_t imageSet = 0;
+};
+
+struct FirstBounce { uint32_t wiOct, betaRG, betaBFlags; };
+static_assert(sizeof(FirstBounce) == 12);
