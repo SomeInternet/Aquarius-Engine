@@ -48,6 +48,8 @@ static_assert(sizeof(SparsePixelList) == 4 + 4 * SPARSE_PIXEL_CAPACITY);
 constexpr NVSDK_NGX_PerfQuality_Value perfQuality = NVSDK_NGX_PerfQuality_Value_DLAA;
 #endif
 
+#define MODEL_NUMBER 1
+
 //Helpers to, uh, help us set up the descriptors for the shaders
 static VkDescriptorSetAndBindingMappingEXT heapMapping(uint32_t binding, uint32_t set, VkSpirvResourceTypeFlagsEXT mask, 
 	VkDeviceSize heapOffset, VkDeviceSize heapArrayStride) {
@@ -2494,7 +2496,7 @@ void Engine::init() {
 	_loaded = true;
 
 	//Load default scene
-	std::string path = "./models/living_room.glb";
+	std::string path = (MODEL_NUMBER == 1) ? "./models/pica_pica_scaled.glb" : "./models/cornellbox_canonical.glb";
 	loadScene(path);
 
 	createSharcBuffers();
