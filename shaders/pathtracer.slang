@@ -53,8 +53,8 @@ RasterPrimaryHit loadRasterPrimaryHit(uint2 pixel, float2 imageSize) {
     primary.roughness = primary.normalRoughness.w;
     // Uncovered pixels are cleared to zero.
     primary.valid = primary.depth > 0.f && primary.depth < INFINITY; // if pixel is on a surface, the depth is positive and finite distance 
-    primary.pos = pc.camPos + primary.cameraDir * primary.depth;
-
+    primary.pos = pc.camPos + primary.cameraDir * primary.depth; // reconstructs world position
+    // initalizing the path-tracing data 
     primary.directLight = float3(0.f);
     primary.throughput = float3(1.f);
     primary.pdf = 0.f;
@@ -94,13 +94,17 @@ void samplePrimaryBounce(inout RasterPrimaryHit primary) {
     // sample 1 light from hit position, evaluate BSDF toward it 
     {
         LightSample ls = sampleLight(pc.sceneData, primary.pos);
-        if (ls.pr > 0.f) {
+        if (ls.pr > 0.f) { // check if the sample light is not exactly on the surface horizon(aka tangent)  
             float3 wiLight = normalize(mulNor(pointInfo, ls.dir.xyz));
             if (wiLight.z != 0.f) {
                 float3 bsdf;
                 float bsdfPdf;
                 float3 diffuseAlbedo = float3(0.f);
                 float3 specularAlbedo = float3(0.f);
+                // input: wo(vector toward camera), wiLight(vector toward light), pbr(material)
+                // output: bsdf (cosine-weighted BSDF for light arriving from wi and leaving toward wo),
+                //         bsdfPdf (solid-angle probability of sampleWi choosing that wi),
+                //         diffuseAlbedo and specularAlbedo (hemisphere albedos)   
                 evalCookTorrance2(wo, wiLight, pbr, bsdf, diffuseAlbedo, specularAlbedo, bsdfPdf);
 
                 if (any(bsdf > 0.f) && shadowRayCast(primary.pos + worldNor * sign(wiLight.z) * EPSILON, ls.dir.xyz, ls.dir.w - 2.f * EPSILON))
@@ -113,10 +117,10 @@ void samplePrimaryBounce(inout RasterPrimaryHit primary) {
     float2 xi = float2(rand(), rand());
     float lobe = rand();
     float3 wi;
-    bool valid = sampleWi(wo, pbr, lobe, xi, wi);
+    bool valid = sampleWi(wo, pbr, lobe, xi, wi); // generates a direction 
     float3 bsdf = float3(0.f);
     float pdf = 0.f;
-    if (valid) evalCookTorrance(wo, wi, pbr, bsdf, pdf);
+    if (valid) evalCookTorrance(wo, wi, pbr, bsdf, pdf); // evaluates the direction sampleWi generated 
     if (!valid || pdf <= 0.f) return;
 
     primary.throughput = bsdf / pdf;
