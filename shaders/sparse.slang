@@ -80,7 +80,6 @@ void rayGeneration() {
         return;
     }
     RasterPrimaryHit primary = loadRasterPrimaryHit(pixel, float2(imageSize));
-    samplePrimaryBounce(primary);
     // Misses return, different from pathtracer.slang
     if (!primary.valid) return;
     
