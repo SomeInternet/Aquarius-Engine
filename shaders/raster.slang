@@ -12,6 +12,7 @@ struct RasterPushConstants {
 
     int materialIdx;
     int instanceIdx;
+    EngineStateFlags flags;
 };
 
 struct GBufferFSInput {
@@ -26,12 +27,11 @@ struct GBufferFSInput {
 
 //NOTE: If anyone changes this, make sure to update the color attachment info in the raster pipeline setup!
 struct GBufferFSOutput {
-    [[vk::location(0)]] float4 radianceScore : SV_Target0;
-    [[vk::location(1)]] float4 albedoEmission : SV_Target1;
-    [[vk::location(2)]] float4 metallicTransmissionIor : SV_Target2;
-    [[vk::location(3)]] float depth : SV_Target3;
-    [[vk::location(4)]] float4 normalRoughness : SV_Target4;
-    [[vk::location(5)]] float2 motionVectors : SV_Target5;
+    [[vk::location(0)]] float4 albedoEmission : SV_Target0;
+    [[vk::location(1)]] float4 metallicTransmissionIor : SV_Target1;
+    [[vk::location(2)]] float depth : SV_Target2;
+    [[vk::location(3)]] float4 normalRoughness : SV_Target3;
+    [[vk::location(4)]] float2 motionVectors : SV_Target4;
 };
 
 //GBuffer albedo image
@@ -65,6 +65,8 @@ GBufferFSInput vertMain(uint32_t idx: SV_VertexID) {
     output.nor = instanceTransformNormal(inst, fromOctahedral(v.nor));
     output.tan = instanceTransformDir(inst, fromOctahedral(v.tan));
     output.uv = float2(v.uv);
+
+    if (pc.flags & EngineStateFlags::RAY_RECONSTRUCTION) output.fragPos.xy += pc.cam->clipJitter * output.fragPos.w;
     return output;
 }
 
@@ -102,7 +104,7 @@ GBufferFSOutput fragMain(GBufferFSInput input) {
     }
 
     float2 currNdc = input.currClip.xy / input.currClip.w;
-    float2 prevNdc = input.prevClip.xy / input.prevClip.w;
+    float2 prevNdc = input.prevClip.w > 1e-6f ? input.prevClip.xy / input.prevClip.w : currNdc;
     output.motionVectors = (prevNdc - currNdc) * 0.5f;
 
     float3 viewDir = pc.cam->camPos - input.worldPos;
@@ -110,29 +112,7 @@ GBufferFSOutput fragMain(GBufferFSInput input) {
 
     if (length(mat.emission.rgb) > 0.f) {
         output.albedoEmission = float4(mat.emission.xyz * sampleTex(mat.emissionImgIdx, mat.emissionSamplerIdx, input.uv, float4(1.f)).xyz, mat.emission.w);
-    } else { // Score computation
-        //
-        float3 startingBeta = envBRDFApprox2(lerp(output.albedoEmission.xyz, float3(.4f), metallicRoughness.x), metallicRoughness.y * metallicRoughness.y, 
-            abs(dot(output.normalRoughness.xyz, normalize(viewDir))));
-
-        // BetaLum is the max channel of the throughput (We don't want to sample emissive surfaces, so we only fill this out where there isn't emission)
-        float betaLum = saturate(max(startingBeta.x, max(startingBeta.y, startingBeta.z)));
-
-        float fresnelFac = (1.f - betaLum);
-        fresnelFac *= fresnelFac;
-        fresnelFac *= fresnelFac;
-
-        float sparsityScore = min(output.normalRoughness.w, fresnelFac);
-
-        float maxRoughnessToAbort = 1.f;
-        float roughnessAdjust = saturate((maxRoughnessToAbort - sparsityScore) / maxRoughnessToAbort);
-        float mirrorMaxRateOfSparsification = 1.f;
-
-        float threshold = lerp(.4f, max(mirrorMaxRateOfSparsification, .4f), roughnessAdjust);
-        output.radianceScore.w = threshold;
     }
-
-    
 
     return output;
 

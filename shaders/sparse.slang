@@ -12,6 +12,8 @@
 
 #define SPARSE_TILE_SIZE 4
 
+#define ORCA_MAX_SAMPLE_LUMINANCE 4.f
+
 struct UpdateHitPayload
 {
     // Existing values: Single-segment BSDF value, or terminal radiance with a negative blue channel.
@@ -98,7 +100,7 @@ void rayGeneration() {
     bool updateSharc = rand() < (2.f / 3.f) && (pc.flags & EngineStateFlags::SHARC) != 0;
 
     // SHARC init
-    SharcParameters sharcParameters = createSharcParams(pc.camPos, sharcConfigBuffer[0], sharcHashEntries, sharcAccumulation, sharcResolved, sharcLockBuffer);
+    SharcParameters sharcParameters = createSharcParams(pc.cam->camPos, sharcConfigBuffer[0], sharcHashEntries, sharcAccumulation, sharcResolved, sharcLockBuffer);
     SharcState sharcState;
     SharcInit(sharcState);
 
@@ -235,6 +237,12 @@ void rayGeneration() {
     // and record the new finest slot for downrez
     // if (surfaceHitCount >= 2 && length(orcaRadiance) > 0.f)
     if (surfaceHitCount >= 2 && orcaRadiance.z != INVALID_HIT) {
+        // Cap luminance to prevent potential fireflies
+        if (pc.flags & EngineStateFlags::RAY_RECONSTRUCTION) {
+            float lum = dot(orcaRadiance, float3(.2126f, .7152f, .0722f));
+            if (lum > ORCA_MAX_SAMPLE_LUMINANCE) orcaRadiance *= ORCA_MAX_SAMPLE_LUMINANCE / lum;
+        }
+
         uint address;
         HashMapResult result = populate(pc.hashMap->checkSumBuffer, pc.hashMap->radianceBuffer, pc.hashMap->countBuffer,
                                         pc.hashMap->childAddressBuffer, NUM_HASH_MAP_ENTRIES, indirectHitDir, indirectHitPos,

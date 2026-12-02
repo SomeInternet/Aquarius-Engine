@@ -16,6 +16,14 @@
 		}																																		\
 	} while (0)
 
+#define NVSDK_NGX_CHECK(x)																														\
+	do {																																		\
+		if (NVSDK_NGX_FAILED(x)) {																												\
+			std::cerr << "NVSDK NGX error at file: " << __FILE__ << ", line: " << __LINE__ << std::endl;										\
+			abort();																															\
+		}																																		\
+	} while (0)
+
 inline VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
 	VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
 	VkDebugUtilsMessageTypeFlagsEXT messageType,
@@ -71,5 +79,6 @@ enum EngineStateFlags: uint32_t {
 	RAY_RECONSTRUCTION = 1 << 1,
 	SHARC = 1 << 2,
 	SHARC_HEATMAP = 1 << 3,
-	GPU_HASH_MAP_HEAT_MAP = 1 << 4
+	GPU_HASH_MAP_HEAT_MAP = 1 << 4,
+	DEBUG_NO_CACHE = 1 << 5
 };

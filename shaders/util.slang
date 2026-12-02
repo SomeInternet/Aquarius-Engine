@@ -150,7 +150,8 @@ enum EngineStateFlags : uint32_t {
     RAY_RECONSTRUCTION = 1 << 1,
     SHARC = 1 << 2,
     SHARC_HEATMAP = 1 << 3,
-    GPU_HASH_MAP_HEATMAP = 1 << 4
+    GPU_HASH_MAP_HEATMAP = 1 << 4,
+    DEBUG_NO_CACHE = 1 << 5
 };
 
 struct CameraData {
@@ -162,20 +163,18 @@ struct CameraData {
     float3 camRight;
     float3 camUp;
 
+    float2 jitter;
+    float2 clipJitter;
     float fov;
 };
 
 struct PushConstantsPathtracer {
-    float3 camPos;
-    float3 camForward;
-    float3 camRight;
-    float3 camUp;
+    CameraData *cam;
 
     RaytracingAccelerationStructure *tlas;
     SceneData *sceneData;
     HashMap *hashMap;
 
-    float fov;
     uint32_t totalFrames;
     uint32_t frameNum;
     uint32_t maxBounces;

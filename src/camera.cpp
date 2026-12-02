@@ -42,20 +42,13 @@ const glm::mat4 &Camera::getRot() {
 	return rotMatrix;
 }
 
-void Camera::toPushConstantsPathtracer(PushConstantsPathtracer &pc) {
-	getView();
-	glm::mat3 rot = glm::transpose(glm::mat3(getRot()));
-
-	pc.camForward = -rot[2];
-	pc.camRight = rot[0];
-	pc.camUp = rot[1];
-	pc.camPos = origin - radius * pc.camForward;
-	pc.fov = glm::radians(fov);
+glm::mat4 Camera::getProj(float aspect) const {
+	return glm::perspective(glm::radians(fov), aspect, .1f, 1000.f);
 }
 
 void Camera::toCameraData(CameraData &cd, float aspect) {
 	cd.prevViewProj = cd.currViewProj;
-	cd.currViewProj = glm::perspective(glm::radians(fov), aspect, .1f, 1000.f) * getView();
+	cd.currViewProj = getProj(aspect) * getView();
 
 	glm::mat3 rot = glm::transpose(glm::mat3(getRot()));
 	cd.camForward = -rot[2];

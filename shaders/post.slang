@@ -17,7 +17,7 @@ struct PushConstants {
 PushConstants pushConstants;
 
 [[vk::binding(0, 0)]] 
-RWTexture2D<float4> radianceImage;
+RWTexture2D<float4> frameImages[];
 
 [[vk::binding(1, 0)]]
 RWTexture2D<float4> swapchainImages[];
@@ -32,14 +32,18 @@ float3 gammaCorrect(float3 color) {
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void main(uint3 globalId: SV_DispatchThreadID) { //SV means system value. We specified the dimensions of the workgroups, and in the dispatch command we specified the number of workgroups
+void main(uint3 globalId: SV_DispatchThreadID) { // SV means system value. We specified the dimensions of the workgroups, and in the dispatch command we specified the number of workgroups
+    int frameImageIdx = (pushConstants.flags & EngineStateFlags::RAY_RECONSTRUCTION) ? 10 : 0;
+
     uint2 size;
-    radianceImage.GetDimensions(size.x, size.y); //Store image dimensions in x, y
+    frameImages[frameImageIdx].GetDimensions(size.x, size.y); //Store image dimensions in x, y
 
     if (globalId.x < size.x && globalId.y < size.y) {
-        float3 color = ((EngineStateFlags::GPU_HASH_MAP_HEATMAP | EngineStateFlags::SHARC_HEATMAP) & pushConstants.flags) ? 
-        radianceImage[globalId.xy].rgb :
-        gammaCorrect(reinhard(radianceImage[globalId.xy].rgb));
+
+        float3 raw = frameImages[frameImageIdx][globalId.xy].rgb;
+        float3 color = ((EngineStateFlags::GPU_HASH_MAP_HEATMAP | EngineStateFlags::SHARC_HEATMAP) & pushConstants.flags) ?
+            raw :
+            gammaCorrect(reinhard(raw));
 
         float4 displayed = float4(color, 1.f);
         if (pushConstants.swapRedBlue != 0) displayed = displayed.bgra;

@@ -22,8 +22,10 @@ void rayGeneration() {
     samplePrimaryBounce(primary);
 
     // write the albedos to the G-buffer
-    diffuseAlbedoImage[pixel] = float4(saturate(primary.diffuseAlbedo), 1.f);
-    specularAlbedoImage[pixel] = float4(saturate(primary.specularAlbedo), 1.f);
+    // Sky and emitters skip evalAlbedos; RR divides by these guides, so they must not be zero there
+    bool noSurfaceAlbedo = !primary.valid || primary.emissive;
+    diffuseAlbedoImage[pixel] = float4(noSurfaceAlbedo ? float3(.5f) : saturate(primary.diffuseAlbedo), 1.f);
+    specularAlbedoImage[pixel] = float4(noSurfaceAlbedo ? float3(0.f) : saturate(primary.specularAlbedo), 1.f);
 
     float3 throughput = primary.throughput;
     float3 accumulatedLight = primary.directLight;
@@ -32,7 +34,7 @@ void rayGeneration() {
     uint depth = 0; // track bounces (sharc)
 
     #if SHARC_QUERY
-        SharcParameters params = createSharcParams(pc.camPos, sharcConfigBuffer[0], sharcHashEntries, sharcAccumulation, sharcResolved, sharcLockBuffer);
+        SharcParameters params = createSharcParams(pc.cam->camPos, sharcConfigBuffer[0], sharcHashEntries, sharcAccumulation, sharcResolved, sharcLockBuffer);
     #endif
 
     float3 cachedRadiance = float3(0.f);
@@ -40,7 +42,7 @@ void rayGeneration() {
     float3 dir = primary.bounceDir; // incoming direction of the reconstruction ray
 
     // Ray Reconstruction reads 0 as "no specular ray at this pixel": diffuse lobe, sky, emissive, no bounce
-    float specHitDist = 0.f;
+    float specHitDist = primary.valid ? 0.f : float(half.maxValue);
 
     // The camera ray is gone. This trace is the first indirect hit.
     if (primary.valid && primary.hasBounce) {
@@ -83,7 +85,8 @@ void rayGeneration() {
             hashMapQueried = true;
             float3 hitPos = ray.Origin + ray.Direction * payload.hitLen;
             bool found = false;
-            for(int j = MIN_LOD; j <= MAX_LOD; ++j) {
+            bool cacheOff = (pc.flags & EngineStateFlags::DEBUG_NO_CACHE) != 0;
+            for(int j = MIN_LOD; j <= MAX_LOD && !cacheOff; ++j) {
                 if (query(pc.hashMap->checkSumBuffer, pc.hashMap->radianceBuffer, pc.hashMap->countBuffer, NUM_HASH_MAP_ENTRIES, dir, hitPos,
                 j, payload.roughness, cachedRadiance, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP) == HashMapResult::ENTRY_FOUND) {
                     found = true;
@@ -113,7 +116,7 @@ void rayGeneration() {
             bool widthCheck = (2.0f * payload.hitLen * sqrt(0.5f * alphaSq / max(1.0f - alphaSq, 1e-6f))) > voxelSize;
 
             SharcHitData hitData;
-            hitData.positionWorld = hitPos;
+            hitData.positionWorld = (pc.flags & EngineStateFlags::RAY_RECONSTRUCTION) ? jitterLookupPos(hitPos, payload.hitNor, voxelSize) : hitPos;
             hitData.normalWorld = payload.hitNor;
 
             float3 cacheData;
@@ -156,8 +159,9 @@ void rayGeneration() {
     */
 
     // Direct + first indirect light, plus the attenuated hashmap radiance for the rest of the path
-    if (EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) radianceImage[DispatchRaysIndex().xy] = float4(cachedRadiance, 1.f);
-    else radianceImage[DispatchRaysIndex().xy] = float4(accumulatedLight + cachedRadiance, 1.f);
+    float3 finalColor = (EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) ? cachedRadiance : accumulatedLight + cachedRadiance;
+    finalColor = select(isnan(finalColor) || isinf(finalColor) || finalColor < 0.f, float3(0.f), finalColor);
+    radianceImage[DispatchRaysIndex().xy] = float4(finalColor, 1.f);
 }
 
 [shader("closesthit")]
