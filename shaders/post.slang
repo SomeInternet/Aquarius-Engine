@@ -40,9 +40,10 @@ void main(uint3 globalId: SV_DispatchThreadID) { // SV means system value. We sp
 
     if (globalId.x < size.x && globalId.y < size.y) {
 
-        float3 color = ((EngineStateFlags::GPU_HASH_MAP_HEATMAP | EngineStateFlags::SHARC_HEATMAP) & pushConstants.flags) ? 
-            frameImages[frameImageIdx][globalId.xy].rgb :
-            gammaCorrect(reinhard(frameImages[frameImageIdx][globalId.xy].rgb));
+        float3 raw = frameImages[frameImageIdx][globalId.xy].rgb;
+        float3 color = ((EngineStateFlags::GPU_HASH_MAP_HEATMAP | EngineStateFlags::SHARC_HEATMAP) & pushConstants.flags) ?
+            raw :
+            gammaCorrect(reinhard(raw));
 
         float4 displayed = float4(color, 1.f);
         if (pushConstants.swapRedBlue != 0) displayed = displayed.bgra;

@@ -104,7 +104,7 @@ GBufferFSOutput fragMain(GBufferFSInput input) {
     }
 
     float2 currNdc = input.currClip.xy / input.currClip.w;
-    float2 prevNdc = input.prevClip.xy / input.prevClip.w;
+    float2 prevNdc = input.prevClip.w > 1e-6f ? input.prevClip.xy / input.prevClip.w : currNdc;
     output.motionVectors = (prevNdc - currNdc) * 0.5f;
 
     float3 viewDir = pc.cam->camPos - input.worldPos;

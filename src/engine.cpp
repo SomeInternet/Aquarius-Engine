@@ -302,6 +302,35 @@ void Engine::initVulkan() {
 		NVSDK_NGX_VULKAN_DestroyParameters(_ngxParams);
 		NVSDK_NGX_VULKAN_Shutdown1(_device);
 		});
+
+	{
+		VkDescriptorSetLayoutCreateInfo setLayoutInfo{ .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+		VK_CHECK(vkCreateDescriptorSetLayout(_device, &setLayoutInfo, nullptr, &_ngxEmptySetLayout));
+
+		VkPipelineLayoutCreateInfo pipelineLayoutInfo{ .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+		pipelineLayoutInfo.setLayoutCount = 1;
+		pipelineLayoutInfo.pSetLayouts = &_ngxEmptySetLayout;
+		VK_CHECK(vkCreatePipelineLayout(_device, &pipelineLayoutInfo, nullptr, &_ngxEmptyPipelineLayout));
+
+		VkDescriptorPoolSize poolSize{ VK_DESCRIPTOR_TYPE_SAMPLER, 1 };
+		VkDescriptorPoolCreateInfo poolInfo{ .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+		poolInfo.maxSets = 1;
+		poolInfo.poolSizeCount = 1;
+		poolInfo.pPoolSizes = &poolSize;
+		VK_CHECK(vkCreateDescriptorPool(_device, &poolInfo, nullptr, &_ngxEmptyPool));
+
+		VkDescriptorSetAllocateInfo setAllocInfo{ .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+		setAllocInfo.descriptorPool = _ngxEmptyPool;
+		setAllocInfo.descriptorSetCount = 1;
+		setAllocInfo.pSetLayouts = &_ngxEmptySetLayout;
+		VK_CHECK(vkAllocateDescriptorSets(_device, &setAllocInfo, &_ngxEmptySet));
+
+		_deletionQueue.push([this]() {
+			vkDestroyDescriptorPool(_device, _ngxEmptyPool, nullptr);
+			vkDestroyPipelineLayout(_device, _ngxEmptyPipelineLayout, nullptr);
+			vkDestroyDescriptorSetLayout(_device, _ngxEmptySetLayout, nullptr);
+			});
+	}
 #endif
 }
 
@@ -467,8 +496,7 @@ void Engine::initCommandResources() {
 		VK_CHECK(vkCreateCommandPool(_device, &commandPoolInfo, nullptr, &_frameResources[i]._commandPool));
 
 		VkCommandBufferAllocateInfo commandBufferAllocInfo = init::commandBufferAllocateInfo(_frameResources[i]._commandPool, 1);
-		VK_CHECK(vkAllocateCommandBuffers(_device, &commandBufferAllocInfo, &_frameResources[i]._commandBuffer));
-	}
+		VK_CHECK(vkAllocateCommandBuffers(_device, &commandBufferAllocInfo, &_frameResources[i]._commandBuffer));	}
 
 	//Initialize the immediate command pool and buffer for the engine
 	VK_CHECK(vkCreateCommandPool(_device, &commandPoolInfo, nullptr, &_immCommandPool));
@@ -1727,6 +1755,12 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 	//_pcpt.lensRadius = lensRadius;
 
 	ImGui::Checkbox("Enable DLSS", &_dlssEnabled);
+	if (ImGui::CollapsingHeader("DLSS debug")) {
+		ImGui::Checkbox("Drop ORCA tail", &_debugNoCache);
+		ImGui::SetItemTooltip("Path tracer output skips the cached radiance");
+		ImGui::Checkbox("Zero jitter", &_debugNoJitter);
+		ImGui::SetItemTooltip("Raster, camera rays and DLSS all get a (0, 0) sub-pixel jitter");
+	}
 
 	if (ImGui::CollapsingHeader("Pixel selection heuristics", ImGuiTreeNodeFlags_DefaultOpen)) {
 		if (ImGui::Checkbox("Specular heuristics", &_selSpecularHeuristics)) _frameNum = 0;
@@ -1818,8 +1852,8 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	float scale = float(_swapChainExtent.width) / float(_renderExtent.width);
 	uint32_t phases = std::max(32u, static_cast<uint32_t>(8.f * scale * scale));
 	uint32_t idx = _totalFrames % phases + 1;
-	_cameraData.jitter = glm::vec2(halton(idx, 2) - .5f, halton(idx, 3) - .5f);
-	_cameraData.clipJitter = (glm::vec2(2.f) * _cameraData.jitter) / glm::vec2(_renderExtent.width, -_renderExtent.height);
+	_cameraData.jitter = _debugNoJitter ? glm::vec2(0.f) : glm::vec2(halton(idx, 2) - .5f, halton(idx, 3) - .5f);
+	_cameraData.clipJitter = (glm::vec2(2.f) * _cameraData.jitter) / glm::vec2(float(_renderExtent.width), -float(_renderExtent.height));
 
 	memcpy(currFrame._cameraBuffer.info.pMappedData, &_cameraData, sizeof(CameraData));
 	_allocator.flush(currFrame._cameraBuffer);
@@ -1893,8 +1927,8 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	VkImageMemoryBarrier2 preRasterDepthBarrier{ .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
 	preRasterDepthBarrier.srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
 	preRasterDepthBarrier.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-	preRasterDepthBarrier.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
-	preRasterDepthBarrier.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+	preRasterDepthBarrier.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	preRasterDepthBarrier.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
 	preRasterDepthBarrier.image = frameImages._hardwareDepthImage.image;
 	preRasterDepthBarrier.subresourceRange = init::imageSubresourceRange(VK_IMAGE_ASPECT_DEPTH_BIT);
 	preRasterDepthBarrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
@@ -2028,6 +2062,7 @@ void Engine::draw() {
 	rrActive = _ngxRrHandle && _dlssEnabled && !_sharcHeatmap && !_hashMapHeatMap && _debugView == EngineDebugView::PATHTRACED;
 #endif
 	if (rrActive) flags |= EngineStateFlags::RAY_RECONSTRUCTION;
+	if (_debugNoCache) flags |= EngineStateFlags::DEBUG_NO_CACHE;
 
 	_pcpt.flags = static_cast<EngineStateFlags>(flags);
 
@@ -2075,7 +2110,7 @@ void Engine::draw() {
 	auto now = std::chrono::steady_clock::now();
 	auto time = std::chrono::duration<float>(now - _start).count();
 	auto microseconds = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
-	_elapsed = static_cast<double>(microseconds - _prev) / 1000.0;
+	_elapsed = _prev == 0 ? 1000.0 / 60.0 : static_cast<double>(microseconds - _prev) / 1000.0;
 	_prev = microseconds;
 
 	if (_scene.animated) {
@@ -2261,8 +2296,23 @@ void Engine::draw() {
 			if (_rrReset) _rrReset = false;
 			e.InFrameTimeDeltaInMsec = static_cast<float>(_elapsed);
 
+			vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, _ngxEmptyPipelineLayout, 0, 1, &_ngxEmptySet, 0, nullptr);
 			NVSDK_NGX_CHECK(NGX_VULKAN_EVALUATE_DLSSD_EXT(commandBuffer, _ngxRrHandle, _ngxParams, &e));
 			_rrReset = false;
+
+			VkImageMemoryBarrier2 postNgxBarrier{ .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+			postNgxBarrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+			postNgxBarrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+			postNgxBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+			postNgxBarrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+			postNgxBarrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+			postNgxBarrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+			postNgxBarrier.image = frameImages._dlssOutputImage.image;
+			postNgxBarrier.subresourceRange = init::imageSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT);
+			VkDependencyInfo postNgxDependency{ .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+			postNgxDependency.imageMemoryBarrierCount = 1;
+			postNgxDependency.pImageMemoryBarriers = &postNgxBarrier;
+			vkCmdPipelineBarrier2(commandBuffer, &postNgxDependency);
 
 			_dispatchTable.cmdBindResourceHeapEXT(commandBuffer, &imageHeapBind);
 			_dispatchTable.cmdBindSamplerHeapEXT(commandBuffer, &samplerHeapBind);
@@ -2466,7 +2516,6 @@ void Engine::init() {
 
 	initImgui();
 
-	//Warm start the camera data so the first raster frame has prevViewProj == currViewProj (zero camera motion)
 	_camera.toCameraData(_cameraData, float(_renderExtent.width) / float(_renderExtent.height));
 
 	_start = std::chrono::steady_clock::now();

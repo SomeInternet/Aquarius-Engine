@@ -243,9 +243,17 @@ private:
 	//For DLSS
 	NVSDK_NGX_Parameter *_ngxParams{ nullptr };
 	NVSDK_NGX_Handle *_ngxRrHandle{ nullptr };
+
+	//Binding an empty legacy descriptor set takes the command buffer out of descriptor heap mode, which NGX needs to write its output
+	VkDescriptorSetLayout _ngxEmptySetLayout{ VK_NULL_HANDLE };
+	VkPipelineLayout _ngxEmptyPipelineLayout{ VK_NULL_HANDLE };
+	VkDescriptorPool _ngxEmptyPool{ VK_NULL_HANDLE };
+	VkDescriptorSet _ngxEmptySet{ VK_NULL_HANDLE };
 	VkExtent2D _renderExtent{};
 	bool _rrAvailable{ false };
 	bool _dlssEnabled{ false };
+	bool _debugNoCache{ false };
+	bool _debugNoJitter{ false };
 	bool _rrReset{ false };
 
 
@@ -257,7 +265,7 @@ private:
 	//Timings
 	std::chrono::steady_clock::time_point _start;
 	long long _prev{ 0ll };
-	double _elapsed;
+	double _elapsed{ 0.0 };
 
 	// SHaRC cache. Same entry count in every buffer; hash keys are 8 bytes and the
 	// other two records are 16. Cleared to zero, which is an empty hash slot.

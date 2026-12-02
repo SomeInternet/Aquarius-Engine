@@ -185,9 +185,10 @@ static const float3 hashHeatMap[8] = {
 };
 
 #define MIN_COUNT 16
-HashMapResult query(uint32_t *checkSums, uint3 *radiances, uint32_t *counts, uint32_t hashMapSize, 
+HashMapResult query(uint32_t *checkSums, uint3 *radiances, uint32_t *counts, uint32_t hashMapSize,
 float3 dir, float3 pos, int lod, float roughness,
 out float3 radiance, bool heatMapDebug = false) {
+    radiance = float3(0.f);
     uint32_t startAddress, checkSum;
     hashVertex(dir, pos, lod, roughness, startAddress, checkSum, heatMapDebug);
 
