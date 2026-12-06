@@ -1,9 +1,11 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <stb_image.h>
 #include <tiny_gltf.h>
 #include <vk_mem_alloc.h>
 #include <cstddef>
+#include <cmath>
 #include <format>
 
 #ifdef AQUARIUS_DLSS
@@ -1794,6 +1796,22 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 
 	if (ImGui::SliderFloat("SHaRC scene scale", &_sharcSceneScale, 1.f, 200.f)) _frameNum = 0;
 
+	if (ImGui::CollapsingHeader("Demo Car", ImGuiTreeNodeFlags_DefaultOpen)) {
+		const bool available = _scene.drivingRoot >= 0 && _scene.drivingFirstInstance < _scene.instances.size();
+		ImGui::BeginDisabled(!available);
+		ImGui::Checkbox("Driving mode", &_driving);
+		ImGui::EndDisabled();
+		if (!available) ImGui::TextWrapped("Need a non-emissive car at models/car.glb");
+		ImGui::DragFloat("Car Y elevation", &_drivingElevation, .01f);
+		ImGui::DragFloat("Car scale", &_drivingScale, .1f, .0001f, 1000.f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::DragFloat3("Car Euler rotation (deg)", &_drivingEuler.x, .1f);
+		ImGui::DragFloat("Max speed", &_drivingMaxSpeed, .01f, 0.f, 1000.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::DragFloat("Max turn speed (deg/s)", &_drivingMaxTurnSpeed, .1f, 0.f, 360.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::DragFloat3("Follow camera offset", &_drivingCameraOffset.x, .01f);
+		ImGui::TextUnformatted("W: accelerate / S: brake / A,D: steer / F1: toggle UI");
+	}
+
+	ImGui::BeginDisabled(_driving);
 	float theta = _camera.getTheta();
 	ImGui::InputFloat("Theta", &theta);
 
@@ -1804,6 +1822,7 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 	ImGui::InputFloat3("Origin", reinterpret_cast<float *>(&origin));
 
 	_camera.setCamera(origin, theta, phi);
+	ImGui::EndDisabled();
 
 	ImGui::End();
 	ImGui::Render();
@@ -1898,6 +1917,7 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 
 	//Perform raster draw loop
 	for (uint32_t instanceIdx = 0; instanceIdx < _scene.instances.size(); ++instanceIdx) {
+		if (_scene.drivingRoot >= 0 && instanceIdx >= _scene.drivingFirstInstance && !_scene.drivingVisible) continue;
 		const auto &instance = _scene.instances[instanceIdx];
 		const auto &mesh = _scene.meshes[instance.mesh];
 
@@ -1991,6 +2011,7 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 
 	//Perform raster draw loop
 	for (uint32_t instanceIdx = 0; instanceIdx < _scene.instances.size(); ++instanceIdx) {
+		if (_scene.drivingRoot >= 0 && instanceIdx >= _scene.drivingFirstInstance && !_scene.drivingVisible) continue;
 		const auto &instance = _scene.instances[instanceIdx];
 		const auto &mesh = _scene.meshes[instance.mesh];
 
@@ -2047,6 +2068,58 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	postRasterDependency.pImageMemoryBarriers = postRasterAttachmentBarriers.data();
 
 	vkCmdPipelineBarrier2(commandBuffer, &postRasterDependency);
+}
+
+void Engine::updateDriving(float deltaSeconds) {
+	if (_scene.drivingRoot < 0) return;
+	if (_driving != _wasDriving) {
+		if (_driving) {
+			_cameraBeforeDriving = _camera;
+			_drivingPosition = glm::vec3(0.f, _drivingElevation, 0.f);
+			_drivingHeading = 0.f;
+		} else {
+			_camera = _cameraBeforeDriving;
+		}
+		_drivingSpeed = _drivingTurnSpeed = 0.f;
+		_wasDriving = _driving;
+		_drivingUpdateFrames = FRAMES_IN_FLIGHT + 1;
+		_rrReset = true;
+	}
+	_scene.drivingVisible = _driving;
+	if (!_driving) return;
+
+	
+	constexpr float acceleration = 8.f;
+	constexpr float turnAcceleration = 180.f;
+	float dt = glm::clamp(deltaSeconds, 0.f, .1f);
+	const bool focused = (SDL_GetWindowFlags(_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	if (!focused) dt = 0.f;
+	const bool *keys = SDL_GetKeyboardState(nullptr);
+	const bool acceptInput = focused && (!_showGui || !_io->WantCaptureKeyboard);
+	float power = acceptInput ? float(keys[SDL_SCANCODE_W]) - float(keys[SDL_SCANCODE_S]) : 0.f;
+	float steering = acceptInput ? float(keys[SDL_SCANCODE_A]) - float(keys[SDL_SCANCODE_D]) : 0.f;
+
+	// clamped acceleration
+	_drivingSpeed = glm::clamp(_drivingSpeed + power * acceleration * dt, 0.f, _drivingMaxSpeed);
+
+	//clamped turning
+	float speedFactor = glm::clamp(_drivingSpeed / _drivingMaxSpeed, 0.f, 1.f);
+	float targetTurnSpeed = steering * _drivingMaxTurnSpeed * speedFactor;
+	_drivingTurnSpeed += glm::clamp(targetTurnSpeed - _drivingTurnSpeed, -turnAcceleration * dt, turnAcceleration * dt);
+	_drivingTurnSpeed = glm::clamp(_drivingTurnSpeed, -_drivingMaxTurnSpeed, _drivingMaxTurnSpeed);
+	_drivingHeading = std::remainder(_drivingHeading + glm::radians(_drivingTurnSpeed) * dt, 2.f * PI);
+	glm::quat heading = glm::angleAxis(_drivingHeading, glm::vec3(0.f, 1.f, 0.f));
+
+	// calculate new position
+	_drivingPosition += heading * glm::vec3(0.f, 0.f, -_drivingSpeed * dt);
+	_drivingPosition.y = _drivingElevation;
+
+	Node &car = _scene.nodes[_scene.drivingRoot];
+	car.trans = _drivingPosition;
+	car.rot = heading * glm::quat(glm::radians(_drivingEuler));
+	car.scale = glm::vec3(_drivingScale);
+	// update camera
+	_camera.follow(_drivingPosition, heading * _drivingCameraOffset);
 }
 
 void Engine::draw() {
@@ -2116,8 +2189,10 @@ void Engine::draw() {
 	_elapsed = _prev == 0 ? 1000.0 / 60.0 : static_cast<double>(microseconds - _prev) / 1000.0;
 	_prev = microseconds;
 
-	if (_scene.animated) {
+	updateDriving(static_cast<float>(_elapsed / 1000.0));
+	if (_scene.animated || _driving || _drivingUpdateFrames > 0) {
 		_frameNum = 0;
+		if (_drivingUpdateFrames > 0) --_drivingUpdateFrames;
 
 		uint32_t frameIdx = _totalFrames % (FRAMES_IN_FLIGHT + 1);
 
@@ -2549,15 +2624,16 @@ void Engine::run() {
 
 			if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) _resize = true;
 
-			if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_S) _showGui = !_showGui;
+			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F1) _showGui = !_showGui;
 
 			//TODO: Handle camera movement
-			if (!_io->WantCaptureMouse) {
+			if (!_driving && !_io->WantCaptureMouse) {
 				_camera.processEvent(e);
 			}
 		}
 
 		if (_minimized) {
+			_prev = 0;
 			SDL_Delay(10);
 			continue;
 		}

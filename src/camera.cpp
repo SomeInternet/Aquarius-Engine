@@ -88,6 +88,17 @@ const glm::vec3 &Camera::getOrigin() {
 	return origin;
 }
 
+void Camera::follow(glm::vec3 target, glm::vec3 offset) {
+	float distance = glm::length(offset);
+	if (distance < .001f) offset = glm::vec3(0.f, 3.f, 8.f);
+	distance = glm::length(offset);
+	if (radius != distance) viewDirty = true;
+	radius = distance;
+	setCamera(target, -glm::asin(glm::clamp(offset.y / distance, -.999999f, .999999f)),
+		glm::atan(offset.x, offset.z));
+	leftDown = rightDown = false;
+}
+
 const float &Camera::getTheta() {
 	return theta;
 }

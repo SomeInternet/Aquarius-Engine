@@ -141,6 +141,9 @@ struct Scene {
 	float totalLightWeight{ 0.f };
 
 	bool animated{ false };
+	int drivingRoot{ -1 };
+	size_t drivingFirstInstance{ 0 };
+	bool drivingVisible{ false };
 };
 
 struct LightSubMesh {
