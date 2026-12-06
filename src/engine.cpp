@@ -2089,7 +2089,7 @@ void Engine::updateDriving(float deltaSeconds) {
 	if (!_driving) return;
 
 	
-	constexpr float acceleration = 8.f;
+	constexpr float acceleration = 4.f;
 	constexpr float turnAcceleration = 180.f;
 	float dt = glm::clamp(deltaSeconds, 0.f, .1f);
 	const bool focused = (SDL_GetWindowFlags(_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
