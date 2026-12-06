@@ -100,7 +100,6 @@ struct PushConstantsResolve {
 
 struct PushConstantsDownrez {
 	VkDeviceAddress hashMap;
-	VkDeviceAddress childAdded;
 	VkDeviceAddress currLayer;
 	VkDeviceAddress nextLayer;
 };
