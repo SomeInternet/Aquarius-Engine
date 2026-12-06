@@ -80,5 +80,6 @@ enum EngineStateFlags: uint32_t {
 	SHARC = 1 << 2,
 	SHARC_HEATMAP = 1 << 3,
 	GPU_HASH_MAP_HEAT_MAP = 1 << 4,
-	DEBUG_NO_CACHE = 1 << 5
+	DEBUG_NO_CACHE = 1 << 5,
+	SELECTION_DEBUG = 1 << 6
 };

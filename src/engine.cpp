@@ -50,6 +50,8 @@ static_assert(sizeof(SparsePixelList) == 4 + 4 * SPARSE_PIXEL_CAPACITY);
 constexpr NVSDK_NGX_PerfQuality_Value perfQuality = NVSDK_NGX_PerfQuality_Value_DLAA;
 #endif
 
+#define MODEL_NUMBER 1
+
 //Helpers to, uh, help us set up the descriptors for the shaders
 static VkDescriptorSetAndBindingMappingEXT heapMapping(uint32_t binding, uint32_t set, VkSpirvResourceTypeFlagsEXT mask, 
 	VkDeviceSize heapOffset, VkDeviceSize heapArrayStride) {
@@ -1859,6 +1861,9 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 		if (ImGui::Checkbox("Budget balancing", &_selBalancing)) _frameNum = 0;
 		ImGui::SetItemTooltip("Off = skip rescaling scores to the budget (debug)");
 
+		ImGui::Checkbox("Show picked pixels", &_selDebugView);
+		ImGui::SetItemTooltip("Green = picked for the sparse pass, black = not picked");
+
 		ImGui::BeginDisabled(!_selSpecularHeuristics);
 		if (ImGui::SliderFloat("Threshold rate", &_selThresholdRate, 0.f, 1.f, "%.4f")) _frameNum = 0;
 		if (ImGui::SliderFloat("Mirror max rate", &_selMirrorMaxRate, 0.f, 1.f)) _frameNum = 0;
@@ -1942,7 +1947,9 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	float scale = float(_swapChainExtent.width) / float(_renderExtent.width);
 	uint32_t phases = std::max(32u, static_cast<uint32_t>(8.f * scale * scale));
 	uint32_t idx = _totalFrames % phases + 1;
-	_cameraData.jitter = _debugNoJitter ? glm::vec2(0.f) : glm::vec2(halton(idx, 2) - .5f, halton(idx, 3) - .5f);
+	// Share only the jitter actually applied by rasterization with all camera-ray consumers.
+	const bool jitterActive = !_debugNoJitter && (flags & EngineStateFlags::RAY_RECONSTRUCTION) != 0;
+	_cameraData.jitter = jitterActive ? glm::vec2(halton(idx, 2) - .5f, halton(idx, 3) - .5f) : glm::vec2(0.f);
 	_cameraData.clipJitter = (glm::vec2(2.f) * _cameraData.jitter) / glm::vec2(float(_renderExtent.width), -float(_renderExtent.height));
 
 	memcpy(currFrame._cameraBuffer.info.pMappedData, &_cameraData, sizeof(CameraData));
@@ -2158,6 +2165,7 @@ void Engine::draw() {
 #endif
 	if (rrActive) flags |= EngineStateFlags::RAY_RECONSTRUCTION;
 	if (_debugNoCache) flags |= EngineStateFlags::DEBUG_NO_CACHE;
+	if (_selDebugView) flags |= EngineStateFlags::SELECTION_DEBUG;
 
 	_pcpt.flags = static_cast<EngineStateFlags>(flags);
 
@@ -2624,7 +2632,7 @@ void Engine::init() {
 	_loaded = true;
 
 	//Load default scene
-	std::string path = "./models/living_room.glb";
+	std::string path = (MODEL_NUMBER == 1) ? "./models/pica_pica_scaled.glb" : "./models/cornellbox_canonical.glb";
 	loadScene(path);
 
 	createSharcBuffers();

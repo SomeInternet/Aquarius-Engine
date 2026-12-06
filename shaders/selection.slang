@@ -47,7 +47,9 @@ PushConstantsSelection pc;
 inline float3 viewDirFromPixel(uint2 px) {
     float2 size = float2(pc.imageSize);
     float aspectRatio = size.x / size.y;
-    float2 pixel = float2(px) + 0.5f;
+    // Match the raster sample position used by primary-hit reconstruction.
+    // Camera jitter is zero when raster jitter is disabled.
+    float2 pixel = float2(px) + 0.5f - pc.cam->jitter;
     float2 ndc = float2((pixel.x - size.x * 0.5f) / (size.x * 0.5f),
                         (size.y * 0.5f - pixel.y) / (size.y * 0.5f));
 

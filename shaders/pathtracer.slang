@@ -162,6 +162,12 @@ void rayGeneration() {
     float3 finalColor = (EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) ? cachedRadiance : accumulatedLight + cachedRadiance;
     finalColor = select(isnan(finalColor) || isinf(finalColor) || finalColor < 0.f, float3(0.f), finalColor);
     radianceImage[DispatchRaysIndex().xy] = float4(finalColor, 1.f);
+    
+    if (pc.flags & EngineStateFlags::SELECTION_DEBUG) {
+        FirstBounce fb = pc.firstBounce[pixel.y * uint(imageSize.x) + pixel.x];
+        bool picked = (fb.betaB & FIRST_BOUNCE_PICKED) != 0;
+        radianceImage[pixel] = float4(picked ? float3(0.f, 1.f, 0.f) : float3(0.f), 1.f);
+    }
 }
 
 [shader("closesthit")]
@@ -201,7 +207,7 @@ void closestHit(inout HitPayload payload, in BuiltInTriangleIntersectionAttribut
                            .SampleLevel(samplers[NonUniformResourceIndex(material.emissionSamplerIdx + 1)], pointInfo.uv, 0.f) .rgb : 
             float3(1.f));
 
-            payload.throughput = emissionColor * material.emission[3], 1.f;
+            payload.throughput = emissionColor * material.emission[3];
             payload.throughput.b = min(-payload.throughput.b, -EPSILON);
 
             //Chance of light sampling having picked this point, for the MIS weight in raygen
