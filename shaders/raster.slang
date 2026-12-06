@@ -83,7 +83,7 @@ GBufferFSOutput fragMain(GBufferFSInput input) {
 
     output.albedoEmission.xyz = mat.color.xyz * sampleTex(mat.colorImgIdx, mat.colorSamplerIdx, input.uv, float4(1.f)).xyz;
 
-    float2 metallicRoughness = mat.metallicRoughness * sampleTex(mat.metallicRoughnessImgIdx, mat.metallicRoughnessSamplerIdx, input.uv, float4(1.f)).xy;
+    float2 metallicRoughness = mat.metallicRoughness * sampleTex(mat.metallicRoughnessImgIdx, mat.metallicRoughnessSamplerIdx, input.uv, float4(1.f)).bg;
     output.metallicTransmissionIor = float4(metallicRoughness.x, mat.transmissiveness, mat.ior - 1.f, 0.f);
     output.normalRoughness.w = metallicRoughness.y;
 

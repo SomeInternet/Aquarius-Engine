@@ -1852,7 +1852,9 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	float scale = float(_swapChainExtent.width) / float(_renderExtent.width);
 	uint32_t phases = std::max(32u, static_cast<uint32_t>(8.f * scale * scale));
 	uint32_t idx = _totalFrames % phases + 1;
-	_cameraData.jitter = _debugNoJitter ? glm::vec2(0.f) : glm::vec2(halton(idx, 2) - .5f, halton(idx, 3) - .5f);
+	// Share only the jitter actually applied by rasterization with all camera-ray consumers.
+	const bool jitterActive = !_debugNoJitter && (flags & EngineStateFlags::RAY_RECONSTRUCTION) != 0;
+	_cameraData.jitter = jitterActive ? glm::vec2(halton(idx, 2) - .5f, halton(idx, 3) - .5f) : glm::vec2(0.f);
 	_cameraData.clipJitter = (glm::vec2(2.f) * _cameraData.jitter) / glm::vec2(float(_renderExtent.width), -float(_renderExtent.height));
 
 	memcpy(currFrame._cameraBuffer.info.pMappedData, &_cameraData, sizeof(CameraData));
