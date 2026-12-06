@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <vector>
 
 #include <vulkan/vk_enum_string_helper.h>
@@ -16,9 +17,23 @@
 #include "allocator.h"
 #include "camera.h"
 
+enum class GpuPass : uint32_t {
+	Frame, Tlas, Depth, GBuffer, SelectionScore, SelectionPick, OrcaClear,
+	SparseTrace, OrcaDownrez,
+	Downrez0, Downrez1, Downrez2, Downrez3, Downrez4, Downrez5, Downrez6,
+	SharcResolve, Reconstruction, Dlss, Post, DebugBlit, ImGui, Count
+};
+
+constexpr uint32_t GPU_PASS_COUNT = static_cast<uint32_t>(GpuPass::Count);
+constexpr uint32_t GPU_TIMESTAMP_COUNT = GPU_PASS_COUNT * 2;
+static_assert(HASHMAP_MAX_LOD - HASHMAP_MIN_LOD == 7);
+
 struct FrameResources {
 	VkCommandPool _commandPool{ VK_NULL_HANDLE };
 	VkCommandBuffer _commandBuffer{ VK_NULL_HANDLE };
+	VkQueryPool _timestampPool{ VK_NULL_HANDLE };
+	std::array<bool, GPU_PASS_COUNT> _timedPasses{};
+	bool _timestampsPending{ false };
 
 	//Probably want to configure a more complex synchronization system, given we could probably run frames more in parallel
 	//Subject to profiling
@@ -266,6 +281,11 @@ private:
 	std::chrono::steady_clock::time_point _start;
 	long long _prev{ 0ll };
 	double _elapsed{ 0.0 };
+	std::chrono::steady_clock::time_point _gpuTimingWindowStart{};
+	std::array<double, GPU_PASS_COUNT> _gpuTimingSumsMs{};
+	std::array<uint64_t, GPU_PASS_COUNT> _gpuTimingSamples{};
+	uint64_t _gpuTimestampMask{ 0 };
+	double _gpuTimestampPeriodMs{ 0.0 };
 
 	// SHaRC cache. Same entry count in every buffer; hash keys are 8 bytes and the
 	// other two records are 16. Cleared to zero, which is an empty hash slot.
@@ -310,6 +330,10 @@ private:
 
 	void initCommandResources();
 	void initSyncStructures();
+	void initGpuTimings();
+	void collectGpuTimings(FrameResources &frame);
+	void beginGpuPass(VkCommandBuffer commandBuffer, GpuPass pass);
+	void endGpuPass(VkCommandBuffer commandBuffer, GpuPass pass);
 
 	void createDLSSFeature();
 	void destroyDLSSFeature();

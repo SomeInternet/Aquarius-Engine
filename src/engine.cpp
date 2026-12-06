@@ -5,6 +5,8 @@
 #include <vk_mem_alloc.h>
 #include <cstddef>
 #include <format>
+#include <iostream>
+#include <limits>
 
 #ifdef AQUARIUS_DLSS
 #include <nvsdk_ngx_vk.h>
@@ -508,6 +510,92 @@ void Engine::initCommandResources() {
 		for (auto &frame : _frameResources) vkDestroyCommandPool(_device, frame._commandPool, nullptr);
 		vkDestroyCommandPool(_device, _immCommandPool, nullptr);
 		});
+}
+
+void Engine::initGpuTimings() {
+	uint32_t queueCount = 0;
+	vkGetPhysicalDeviceQueueFamilyProperties(_physicalDevice, &queueCount, nullptr);
+	std::vector<VkQueueFamilyProperties> queues(queueCount);
+	vkGetPhysicalDeviceQueueFamilyProperties(_physicalDevice, &queueCount, queues.data());
+	const uint32_t validBits = queues[_queueFamilyIdx].timestampValidBits;
+	if (validBits == 0) {
+		std::cout << "GPU timings unavailable: the rendering queue does not support timestamps.\n";
+		return;
+	}
+	_gpuTimestampMask = validBits == 64 ? std::numeric_limits<uint64_t>::max() : (uint64_t{1} << validBits) - 1;
+	_gpuTimestampPeriodMs = double(_deviceProperties.properties.properties.limits.timestampPeriod) / 1'000'000.0;
+
+	VkQueryPoolCreateInfo info{ .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+	info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+	info.queryCount = GPU_TIMESTAMP_COUNT;
+	for (auto &frame : _frameResources) {
+		VK_CHECK(vkCreateQueryPool(_device, &info, nullptr, &frame._timestampPool));
+	}
+	_deletionQueue.push([this]() {
+		for (auto &frame : _frameResources) vkDestroyQueryPool(_device, frame._timestampPool, nullptr);
+	});
+}
+
+void Engine::beginGpuPass(VkCommandBuffer commandBuffer, GpuPass pass) {
+	auto &frame = getCurrFrame();
+	if (frame._timestampPool == VK_NULL_HANDLE) return;
+	const uint32_t index = static_cast<uint32_t>(pass);
+	frame._timedPasses[index] = true;
+	// These are elapsed GPU intervals, including dependencies, not isolated shader costs.
+	// Intervals can overlap; Frame and OrcaDownrez also contain their child passes.
+	// Use completion boundaries for passes so their starts cannot run ahead of prior work.
+	const auto stage = pass == GpuPass::Frame ? VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT;
+	vkCmdWriteTimestamp2(commandBuffer, stage, frame._timestampPool, index * 2);
+}
+
+void Engine::endGpuPass(VkCommandBuffer commandBuffer, GpuPass pass) {
+	auto &frame = getCurrFrame();
+	if (frame._timestampPool == VK_NULL_HANDLE) return;
+	vkCmdWriteTimestamp2(commandBuffer, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+		frame._timestampPool, static_cast<uint32_t>(pass) * 2 + 1);
+}
+
+void Engine::collectGpuTimings(FrameResources &frame) {
+	if (frame._timestampPool == VK_NULL_HANDLE) return;
+	// Called after this frame slot's existing fence wait. No query WAIT_BIT or extra GPU wait.
+	if (frame._timestampsPending) {
+		for (uint32_t i = 0; i < GPU_PASS_COUNT; ++i) {
+			if (!frame._timedPasses[i]) continue; // Optional passes have unwritten queries.
+			std::array<uint64_t, 2> ticks{};
+			VK_CHECK(vkGetQueryPoolResults(_device, frame._timestampPool, i * 2, 2,
+				sizeof(ticks), ticks.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT));
+			const uint64_t elapsedTicks = (ticks[1] - ticks[0]) & _gpuTimestampMask;
+			_gpuTimingSumsMs[i] += double(elapsedTicks) * _gpuTimestampPeriodMs;
+			++_gpuTimingSamples[i];
+		}
+		frame._timestampsPending = false;
+	}
+
+	const auto now = std::chrono::steady_clock::now();
+	const double seconds = std::chrono::duration<double>(now - _gpuTimingWindowStart).count();
+	if (seconds < 5.0) return;
+
+	static constexpr std::array<const char *, GPU_PASS_COUNT> names = {
+		"GPU frame (total)", "TLAS build", "Depth prepass", "G-buffer",
+		"Selection score", "Selection pick", "ORCA clear", "Sparse tracing",
+		"ORCA downrez (total)", "ORCA LOD -4 -> -3", "ORCA LOD -3 -> -2",
+		"ORCA LOD -2 -> -1", "ORCA LOD -1 -> 0", "ORCA LOD 0 -> 1",
+		"ORCA LOD 1 -> 2", "ORCA LOD 2 -> 3", "SHaRC resolve",
+		"Reconstruction", "DLSS RR", "Post processing", "Debug blit", "ImGui"
+	};
+	std::cout << std::format("\nGPU timings - last {:.2f} s (completed samples; intervals may overlap):\n", seconds);
+	for (uint32_t i = 0; i < GPU_PASS_COUNT; ++i) {
+		if (_gpuTimingSamples[i] != 0) {
+			std::cout << std::format("  {:<24} {:>9.3f} ms  ({} samples)\n", names[i],
+				_gpuTimingSumsMs[i] / double(_gpuTimingSamples[i]), _gpuTimingSamples[i]);
+		} else {
+			std::cout << std::format("  {:<24}       n/a  (not run)\n", names[i]);
+		}
+	}
+	std::cout << std::flush;
+	_gpuTimingSumsMs.fill(0.0);
+	_gpuTimingSamples.fill(0);
+	_gpuTimingWindowStart = now;
 }
 
 void Engine::initSyncStructures() {
@@ -1166,6 +1254,8 @@ void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
 	// Layer 0 holds the finest LOD. Ping-pong until those voxels have been folded up to MAX_LOD.
 	uint32_t curr = 0;
 	for (int lod = HASHMAP_MIN_LOD; lod < HASHMAP_MAX_LOD; ++lod) {
+		const auto timingPass = static_cast<GpuPass>(static_cast<uint32_t>(GpuPass::Downrez0) + lod - HASHMAP_MIN_LOD);
+		beginGpuPass(commandBuffer, timingPass);
 		const uint32_t next = curr ^ 1u;
 
 		barrier(
@@ -1201,6 +1291,7 @@ void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
 		vkCmdDispatch(commandBuffer, groups, 1, 1);
 
 		curr = next;
+		endGpuPass(commandBuffer, timingPass);
 	}
 
 	barrier(
@@ -1598,9 +1689,11 @@ void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 	const uint32_t groupsY = (_renderExtent.height + 7) / 8;
 
 	// dispatch pass A (score + sum)
+	beginGpuPass(commandBuffer, GpuPass::SelectionScore);
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, _pipelineSelectionScore);
 	_dispatchTable.cmdPushDataEXT(commandBuffer, &pushData);
 	vkCmdDispatch(commandBuffer, groupsX, groupsY, 1);
+	endGpuPass(commandBuffer, GpuPass::SelectionScore);
 
 	// pass A results visible to pass B
 	{
@@ -1617,9 +1710,11 @@ void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 	}
 
 	// dispatch pass B (balance, pixel picking, write)
+	beginGpuPass(commandBuffer, GpuPass::SelectionPick);
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, _pipelineSelectionPick);
 	_dispatchTable.cmdPushDataEXT(commandBuffer, &pushData);
 	vkCmdDispatch(commandBuffer, groupsX, groupsY, 1);
+	endGpuPass(commandBuffer, GpuPass::SelectionPick);
 
 	// sparsepixelbuffer visible to path tracer
 	{
@@ -1859,6 +1954,7 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	_allocator.flush(currFrame._cameraBuffer);
 
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, _pipelineDepth);
+	beginGpuPass(commandBuffer, GpuPass::Depth);
 
 	//Recall: memory barriers guarantee that the destination stages occur after the source stages, and that the source operations are visible to the destination accesses
 	VkImageMemoryBarrier2 preDepthBarrier{ .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
@@ -1921,6 +2017,8 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 
 	vkCmdEndRendering(commandBuffer);
 
+	endGpuPass(commandBuffer, GpuPass::Depth);
+	beginGpuPass(commandBuffer, GpuPass::GBuffer);
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, _pipelineRaster);
 
 	//We gotta set a barrier to make sure the depth pass has written the depth before we depth test
@@ -2045,12 +2143,14 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	postRasterDependency.pImageMemoryBarriers = postRasterAttachmentBarriers.data();
 
 	vkCmdPipelineBarrier2(commandBuffer, &postRasterDependency);
+	endGpuPass(commandBuffer, GpuPass::GBuffer);
 }
 
 void Engine::draw() {
 	FrameResources &currFrame = getCurrFrame();
 
 	VK_CHECK(vkWaitForFences(_device, 1, &currFrame._renderFence, true, 1000000000)); //Wait for 1 fence (the fence of the current frame) for up to 1 second
+	collectGpuTimings(currFrame);
 
 	//Set flags
 	uint32_t flags = 0;
@@ -2089,6 +2189,11 @@ void Engine::draw() {
 	//Since we're re-recording every frame
 	VkCommandBufferBeginInfo beginInfo = init::commandBufferBeginInfo(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
 	VK_CHECK(vkBeginCommandBuffer(commandBuffer, &beginInfo));
+	if (currFrame._timestampPool != VK_NULL_HANDLE) {
+		vkCmdResetQueryPool(commandBuffer, currFrame._timestampPool, 0, GPU_TIMESTAMP_COUNT);
+		currFrame._timedPasses.fill(false);
+	}
+	beginGpuPass(commandBuffer, GpuPass::Frame);
 
 	//Bind our descriptor heaps
 	//TODO: Consider caching?
@@ -2119,6 +2224,7 @@ void Engine::draw() {
 		uint32_t frameIdx = _totalFrames % (FRAMES_IN_FLIGHT + 1);
 
 		loader::updateScene(_device, _allocator, _scene, _dispatchTable, time, _totalFrames);
+		beginGpuPass(commandBuffer, GpuPass::Tlas);
 
 		//Rebuild the TLAS
 		VkAccelerationStructureGeometryKHR tlasGeometry = _scene.tlas.geometry;
@@ -2156,11 +2262,13 @@ void Engine::draw() {
 		dependency.pMemoryBarriers = &barrier;
 
 		vkCmdPipelineBarrier2(commandBuffer, &dependency);
+		endGpuPass(commandBuffer, GpuPass::Tlas);
 	}
 	_frameNum = 0;
 
 	rasterize(commandBuffer, _pcpt.flags);
 	updateSelection(commandBuffer); // pixel picking
+	beginGpuPass(commandBuffer, GpuPass::OrcaClear);
 
 	// Previous frame's trace may still be touching these shared buffers
 	VkMemoryBarrier2 preClear{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
@@ -2197,6 +2305,7 @@ void Engine::draw() {
 	postDep.pMemoryBarriers = &postClear;
 
 	vkCmdPipelineBarrier2(commandBuffer, &postDep);
+	endGpuPass(commandBuffer, GpuPass::OrcaClear);
 		
 	_pcpt.cam = getCurrFrame()._cameraBuffer.address;
 	_pcpt.frameNum = _frameNum;
@@ -2214,10 +2323,19 @@ void Engine::draw() {
 	memcpy(configBuffer.info.pMappedData, &config, sizeof(config));
 	_allocator.flush(configBuffer);
 
+	beginGpuPass(commandBuffer, GpuPass::SparseTrace);
 	updateSharc(commandBuffer);
+	endGpuPass(commandBuffer, GpuPass::SparseTrace);
+	beginGpuPass(commandBuffer, GpuPass::OrcaDownrez);
 	downrezHashMap(commandBuffer, hashMap);
-	if (_sharcEnabled) resolveSharc(commandBuffer);
+	endGpuPass(commandBuffer, GpuPass::OrcaDownrez);
+	if (_sharcEnabled) {
+		beginGpuPass(commandBuffer, GpuPass::SharcResolve);
+		resolveSharc(commandBuffer);
+		endGpuPass(commandBuffer, GpuPass::SharcResolve);
+	}
 
+	beginGpuPass(commandBuffer, GpuPass::Reconstruction);
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, _pipelinePathtracer);
 
 	PushDataSharc pushPt{};
@@ -2235,6 +2353,7 @@ void Engine::draw() {
 	//Sparse pass
 	_dispatchTable.cmdPushDataEXT(commandBuffer, &pushDataPt);
 	_dispatchTable.cmdTraceRaysKHR(commandBuffer, &_rayGenerationRegion, &_missRegion, &_hitRegion, &_callRegion, _renderExtent.width, _renderExtent.height, 1);
+	endGpuPass(commandBuffer, GpuPass::Reconstruction);
 
 	VkImage swapChainImage = _swapChainImages[swapChainImageIndex];
 	VkImageLayout swapChainLayout;
@@ -2244,6 +2363,7 @@ void Engine::draw() {
 		//If DLSS RR is enabled, then do that here
 #ifdef AQUARIUS_DLSS
 		if (rrActive) {
+			beginGpuPass(commandBuffer, GpuPass::Dlss);
 			auto &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
 
 			//Set up a barrier to ensure the radiance image (and accompanying guides) have been properly written to and their changes are visible
@@ -2316,10 +2436,12 @@ void Engine::draw() {
 
 			_dispatchTable.cmdBindResourceHeapEXT(commandBuffer, &imageHeapBind);
 			_dispatchTable.cmdBindSamplerHeapEXT(commandBuffer, &samplerHeapBind);
+			endGpuPass(commandBuffer, GpuPass::Dlss);
 		}
 #endif
 
 		//Now do the post pass
+		beginGpuPass(commandBuffer, GpuPass::Post);
 		//Transition the swap chain image layout for writing from the post process compute
 		util::transitionImageLayout(commandBuffer, swapChainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
 		swapChainLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -2339,8 +2461,10 @@ void Engine::draw() {
 		pushDataPost.data = { &pcp, sizeof(PushConstantsPost) };
 		_dispatchTable.cmdPushDataEXT(commandBuffer, &pushDataPost);
 		vkCmdDispatch(commandBuffer, (_swapChainExtent.width + 15) / 16, (_swapChainExtent.height + 15) / 16, 1);
+		endGpuPass(commandBuffer, GpuPass::Post);
 	}
 	else { //This conditional is rather...distended lol
+		beginGpuPass(commandBuffer, GpuPass::DebugBlit);
 		//Blit the selected g-buffer image straight into the swap chain
 		const AllocatedImage *debugImage = nullptr;
 		auto &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
@@ -2378,12 +2502,15 @@ void Engine::draw() {
 		blitInfo.filter = VK_FILTER_NEAREST; //Linear filtering isn't guaranteed for R32_SFLOAT (depth)
 
 		vkCmdBlitImage2(commandBuffer, &blitInfo);
+		endGpuPass(commandBuffer, GpuPass::DebugBlit);
 	}
 
 	if (_showGui) {
+		beginGpuPass(commandBuffer, GpuPass::ImGui);
 		util::transitionImageLayout(commandBuffer, swapChainImage, swapChainLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 
 		drawImgui(commandBuffer, _swapChainImageViews[swapChainImageIndex]);
+		endGpuPass(commandBuffer, GpuPass::ImGui);
 
 		//Transition image for presentation
 		util::transitionImageLayout(commandBuffer, swapChainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -2393,6 +2520,7 @@ void Engine::draw() {
 	}
 
 
+	endGpuPass(commandBuffer, GpuPass::Frame);
 	VK_CHECK(vkEndCommandBuffer(commandBuffer));
 
 	VkCommandBufferSubmitInfo commandBufferSubmitInfo = init::commandBufferSubmitInfo(commandBuffer);
@@ -2413,6 +2541,7 @@ void Engine::draw() {
 	//Submit
 	VkSubmitInfo2 submit = init::submitInfo(&commandBufferSubmitInfo, signals.data(), waits.data(), signals.size(), waitCount);
 	VK_CHECK(vkQueueSubmit2(_queue, 1, &submit, currFrame._renderFence));
+	currFrame._timestampsPending = currFrame._timestampPool != VK_NULL_HANDLE;
 	_sharcSemaphoreWait = true;
 
 	//TODO: Present
@@ -2484,6 +2613,7 @@ void Engine::init() {
 
 	initCommandResources();
 	initSyncStructures();
+	initGpuTimings();
 
 	_allocator.setCommandInfo(_queue, _immCommandBuffer, _immFence);
 
@@ -2519,6 +2649,7 @@ void Engine::init() {
 	_camera.toCameraData(_cameraData, float(_renderExtent.width) / float(_renderExtent.height));
 
 	_start = std::chrono::steady_clock::now();
+	_gpuTimingWindowStart = _start;
 }
 
 void Engine::run() {
