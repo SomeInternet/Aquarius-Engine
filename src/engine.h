@@ -226,16 +226,16 @@ private:
 	bool _driving{ false };
 	bool _wasDriving{ false };
 	int _drivingUpdateFrames{ 0 };
-	float _drivingElevation{ 0.3f };
+	float _drivingElevation{ 0.1f };
 	glm::vec3 _drivingPosition{ 0.f };
-	float _drivingScale{ 80.f };
+	float _drivingScale{ 40.f };
 	glm::vec3 _drivingEuler{ 0.f, 180.f, 0.f }; // Initial model orientation
-	glm::vec3 _drivingCameraOffset{ 0.f, 2.6f, 5.4f };
+	glm::vec3 _drivingCameraOffset{ 0.f, 1.3f, 2.7f };
 	float _drivingHeading{ 0.f };
 	float _drivingSpeed{ 0.f };
 	float _drivingTurnSpeed{ 0.f };
-	float _drivingMaxSpeed{ 10.f };
-	float _drivingMaxTurnSpeed{ 120.f };
+	float _drivingMaxSpeed{ 5.f };
+	float _drivingMaxTurnSpeed{ 90.f };
 
 	EngineDebugView _debugView{ EngineDebugView::PATHTRACED };
 
