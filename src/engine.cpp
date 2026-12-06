@@ -10,6 +10,15 @@
 #include <nvsdk_ngx_vk.h>
 #include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_helpers_dlssd_vk.h>
+// NGX_DLSSD_GET_OPTIMAL_SETTINGS is in this header. The rest of the header
+// declares D3D entry points; those types are only used as pointers, so
+// incomplete declarations are enough where the D3D headers are absent.
+#ifndef _WIN32
+struct ID3D11Resource;
+struct ID3D11DeviceContext;
+struct ID3D12Resource;
+struct ID3D12GraphicsCommandList;
+#endif
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
 #endif
 
@@ -551,7 +560,7 @@ void Engine::initSyncStructures() {
 
 //Gonna leave it to me elsewhere to guard calls to this and destroyDLSSFeature() w/ checks that rr is available...
 void Engine::createDLSSFeature() {
-
+#ifdef AQUARIUS_DLSS
 	NVSDK_NGX_DLSSD_Create_Params params{};
 	params.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
 	params.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;
@@ -566,14 +575,16 @@ void Engine::createDLSSFeature() {
 	_allocator.immediateSubmit([&](VkCommandBuffer commandBuffer) {
 		NVSDK_NGX_CHECK(NGX_VULKAN_CREATE_DLSSD_EXT1(_device, commandBuffer, 1, 1, &_ngxRrHandle, _ngxParams, &params));
 		});
+#endif
 }
 
 void Engine::destroyDLSSFeature() {
+#ifdef AQUARIUS_DLSS
 	vkDeviceWaitIdle(_device);
 
 	if (_ngxRrHandle) NVSDK_NGX_VULKAN_ReleaseFeature(_ngxRrHandle);
 	_ngxRrHandle = nullptr;
-
+#endif
 }
 
 void Engine::updateRenderExtent() {

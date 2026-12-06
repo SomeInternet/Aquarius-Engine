@@ -138,20 +138,28 @@ target_link_libraries(tinygltf PUBLIC stb)
 
 # --- DLSS -------------------------------------------------------------------
 # Pinned to v310.9.1 (DLSS 4.5). The NGX SDK ships no build system, just headers,
-# a prebuilt static import library, and the per-feature runtime DLLs that it
-# loads on demand:
-#   nvngx_dlssd.dll  Ray Reconstruction (denoise + upscale; what a path tracer wants)
-#   nvngx_dlss.dll   Super Resolution
-#   nvngx_dlssg.dll  Frame Generation -- not copied: it also needs the app to pace
-#                    presentation itself, which the engine does not do.
+# a prebuilt loader, and the per-feature runtime libraries that it loads on demand:
+#   Windows: nvngx_dlssd.dll / nvngx_dlss.dll
+#   Linux:   libnvidia-ngx-dlssd.so.310.9.1 / libnvidia-ngx-dlss.so.310.9.1
+# Frame Generation is not copied: it also needs the app to pace presentation
+# itself, which the engine does not do.
 #
-# The repo is large (~1.4 GB: every platform's DLLs, dev and rel), hence
-# shallow = true in .gitmodules.
+# On Linux the loader is libnvsdk_ngx.a. At runtime it dlopens libnvidia-ngx.so.1
+# from the installed NVIDIA driver, then the feature libraries copied next to
+# the executable. The repo is large (~1.4 GB: every platform, dev and rel),
+# hence shallow = true in .gitmodules.
 if(AQUARIUS_DLSS)
-    if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "DLSS is only set up for 64-bit builds. Configure with -DAQUARIUS_DLSS=OFF.")
+    elseif(WIN32)
+        set(AQUARIUS_DLSS_PLATFORM Windows_x86_64)
+    elseif(UNIX AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+        set(AQUARIUS_DLSS_PLATFORM Linux_x86_64)
+    else()
         message(FATAL_ERROR
-            "DLSS is only set up for 64-bit Windows here. Configure with "
-            "-DAQUARIUS_DLSS=OFF, or add the lib/Linux_x86_64 paths below.")
+            "DLSS is only set up for 64-bit Windows and Linux x86_64 "
+            "(this is ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}). "
+            "Configure with -DAQUARIUS_DLSS=OFF.")
     endif()
 
     if(NOT AQUARIUS_DLSS_DLL_FLAVOR MATCHES "^(dev|rel)$")
@@ -159,33 +167,48 @@ if(AQUARIUS_DLSS)
     endif()
 
     set(AQUARIUS_DLSS_DIR     ${CMAKE_CURRENT_SOURCE_DIR}/DLSS)
-    set(AQUARIUS_DLSS_LIB_DIR ${AQUARIUS_DLSS_DIR}/lib/Windows_x86_64)
+    set(AQUARIUS_DLSS_LIB_DIR ${AQUARIUS_DLSS_DIR}/lib/${AQUARIUS_DLSS_PLATFORM})
 
-    # nvsdk_ngx comes in one variant per MSVC runtime, and each stamps its
-    # runtime and _ITERATOR_DEBUG_LEVEL into the object files, so linking the
-    # wrong one fails with LNK2038. CMake's default runtime is /MDd (iterator
-    # level 2) for Debug and /MD (level 0) for everything else, which is _d_dbg
-    # and _d respectively. If the engine ever switches to the static CRT
-    # (MSVC_RUNTIME_LIBRARY), these become nvsdk_ngx_s_dbg / nvsdk_ngx_s.
-    #
-    # An INTERFACE library rather than an IMPORTED one, so the per-config choice
-    # can be a generator expression instead of four IMPORTED_LOCATION_<CONFIG>s.
+    # An INTERFACE library rather than an IMPORTED one, so the Windows per-config
+    # CRT choice can be a generator expression instead of four IMPORTED_LOCATION_<CONFIG>s.
     add_library(dlss INTERFACE)
-    target_link_libraries(dlss INTERFACE
-        $<IF:$<CONFIG:Debug>,${AQUARIUS_DLSS_LIB_DIR}/x64/nvsdk_ngx_d_dbg.lib,${AQUARIUS_DLSS_LIB_DIR}/x64/nvsdk_ngx_d.lib>
-        # The _vk headers use Vulkan types but do not include vulkan.h themselves.
-        Vulkan::Vulkan
-    )
-    # SYSTEM keeps the engine's /W4 from reporting warnings in NVIDIA's headers.
+    # SYSTEM keeps the engine's warnings from reporting hits in NVIDIA's headers.
+    # The _vk headers use Vulkan types but do not include vulkan.h themselves.
     target_include_directories(dlss SYSTEM INTERFACE ${AQUARIUS_DLSS_DIR}/include)
     target_compile_definitions(dlss INTERFACE AQUARIUS_DLSS)
+    target_link_libraries(dlss INTERFACE Vulkan::Vulkan)
+
+    if(WIN32)
+        # nvsdk_ngx comes in one variant per MSVC runtime, and each stamps its
+        # runtime and _ITERATOR_DEBUG_LEVEL into the object files, so linking the
+        # wrong one fails with LNK2038. CMake's default runtime is /MDd (iterator
+        # level 2) for Debug and /MD (level 0) for everything else, which is _d_dbg
+        # and _d respectively. If the engine ever switches to the static CRT
+        # (MSVC_RUNTIME_LIBRARY), these become nvsdk_ngx_s_dbg / nvsdk_ngx_s.
+        target_link_libraries(dlss INTERFACE
+            $<IF:$<CONFIG:Debug>,${AQUARIUS_DLSS_LIB_DIR}/x64/nvsdk_ngx_d_dbg.lib,${AQUARIUS_DLSS_LIB_DIR}/x64/nvsdk_ngx_d.lib>
+        )
+        set(AQUARIUS_DLSS_RUNTIME_DLLS
+            ${AQUARIUS_DLSS_LIB_DIR}/${AQUARIUS_DLSS_DLL_FLAVOR}/nvngx_dlssd.dll
+            ${AQUARIUS_DLSS_LIB_DIR}/${AQUARIUS_DLSS_DLL_FLAVOR}/nvngx_dlss.dll
+        )
+    else()
+        # libnvsdk_ngx.a dlopens the driver core and uses pthreads. One archive
+        # covers every build type; dev/rel only changes the feature libraries.
+        find_package(Threads REQUIRED)
+        target_link_libraries(dlss INTERFACE
+            ${AQUARIUS_DLSS_LIB_DIR}/libnvsdk_ngx.a
+            ${CMAKE_DL_LIBS}
+            Threads::Threads
+        )
+        set(AQUARIUS_DLSS_RUNTIME_DLLS
+            ${AQUARIUS_DLSS_LIB_DIR}/${AQUARIUS_DLSS_DLL_FLAVOR}/libnvidia-ngx-dlssd.so.310.9.1
+            ${AQUARIUS_DLSS_LIB_DIR}/${AQUARIUS_DLSS_DLL_FLAVOR}/libnvidia-ngx-dlss.so.310.9.1
+        )
+    endif()
 
     # The root CMakeLists copies these next to the executable after each build.
-    set(AQUARIUS_DLSS_RUNTIME_DLLS
-        ${AQUARIUS_DLSS_LIB_DIR}/${AQUARIUS_DLSS_DLL_FLAVOR}/nvngx_dlssd.dll
-        ${AQUARIUS_DLSS_LIB_DIR}/${AQUARIUS_DLSS_DLL_FLAVOR}/nvngx_dlss.dll
-        PARENT_SCOPE
-    )
+    set(AQUARIUS_DLSS_RUNTIME_DLLS ${AQUARIUS_DLSS_RUNTIME_DLLS} PARENT_SCOPE)
 endif()
 
 # ---------------------------------------------------------------------------
