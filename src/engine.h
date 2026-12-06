@@ -222,6 +222,20 @@ private:
 	ImGuiIO *_io{ nullptr };
 	Camera _camera{};
 	CameraData _cameraData{}; //Persists across frames so prevViewProj carries last frame's matrix
+	Camera _cameraBeforeDriving{};
+	bool _driving{ false };
+	bool _wasDriving{ false };
+	int _drivingUpdateFrames{ 0 };
+	float _drivingElevation{ 0.3f };
+	glm::vec3 _drivingPosition{ 0.f };
+	float _drivingScale{ 80.f };
+	glm::vec3 _drivingEuler{ 0.f, 180.f, 0.f }; // Initial model orientation
+	glm::vec3 _drivingCameraOffset{ 0.f, 2.6f, 5.4f };
+	float _drivingHeading{ 0.f };
+	float _drivingSpeed{ 0.f };
+	float _drivingTurnSpeed{ 0.f };
+	float _drivingMaxSpeed{ 10.f };
+	float _drivingMaxTurnSpeed{ 120.f };
 
 	EngineDebugView _debugView{ EngineDebugView::PATHTRACED };
 
@@ -372,6 +386,7 @@ private:
 	void drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageView);
 	void rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags);
 	void draw();
+	void updateDriving(float deltaSeconds);
 
 	void resize();
 
