@@ -34,10 +34,9 @@ static_assert(offsetof(PushConstantsResolve, capacity) == 64);
 static_assert(offsetof(PushConstantsResolve, frameIndex) == 80);
 static_assert(sizeof(DownrezLayer) == 16);
 static_assert(offsetof(DownrezLayer, list) == 8);
-static_assert(sizeof(PushConstantsDownrez) == 32);
-static_assert(offsetof(PushConstantsDownrez, childAdded) == 8);
-static_assert(offsetof(PushConstantsDownrez, currLayer) == 16);
-static_assert(offsetof(PushConstantsDownrez, nextLayer) == 24);
+static_assert(sizeof(PushConstantsDownrez) == 24);
+static_assert(offsetof(PushConstantsDownrez, currLayer) == 8);
+static_assert(offsetof(PushConstantsDownrez, nextLayer) == 16);
 static_assert(offsetof(PushConstantsSelection, firstBounce) == 24);
 static_assert(offsetof(PushConstantsSelection, imageSize) == 32);
 static_assert(offsetof(PushConstantsSelection, budget) == 44);
@@ -1214,12 +1213,11 @@ void Engine::initPipelineDownrez() {
 }
 
 void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
-	constexpr size_t bufferCount = 8;
+	constexpr size_t bufferCount = 7;
 	const std::array<VkBuffer, bufferCount> buffers = {
 		hashmap.radianceBuffer.buffer,
 		hashmap.countBuffer.buffer,
 		hashmap.childAddressBuffer.buffer,
-		hashmap.childAdded.buffer,
 		hashmap.downrezLists[0].buffer,
 		hashmap.downrezLists[1].buffer,
 		hashmap.downrezLayerBuffers[0].buffer,
@@ -1265,9 +1263,7 @@ void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
 			VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
 		// The shader comment: the next layer's counter is zeroed before the dispatch.
-		// childAdded keeps a coarse voxel from being appended once per fine child.
 		vkCmdFillBuffer(commandBuffer, hashmap.downrezLayerBuffers[next].buffer, offsetof(DownrezLayer, size), sizeof(uint32_t), 0);
-		vkCmdFillBuffer(commandBuffer, hashmap.childAdded.buffer, 0, VK_WHOLE_SIZE, 0);
 
 		barrier(
 			VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
@@ -1277,7 +1273,6 @@ void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
 
 		PushConstantsDownrez pc{};
 		pc.hashMap = hashmap.hashMapUniformBuffer.address;
-		pc.childAdded = hashmap.childAdded.address;
 		pc.currLayer = hashmap.downrezLayerBuffers[curr].address;
 		pc.nextLayer = hashmap.downrezLayerBuffers[next].address;
 
@@ -2629,7 +2624,7 @@ void Engine::init() {
 	_loaded = true;
 
 	//Load default scene
-	std::string path = "./models/cornellbox_canonical.glb";
+	std::string path = "./models/living_room.glb";
 	loadScene(path);
 
 	createSharcBuffers();
