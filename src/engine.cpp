@@ -424,7 +424,7 @@ void Engine::createFrameImages() {
 	VkImageUsageFlags gbufferUsage = debugViewUsage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
 	for (auto &frame : _frameImages) {
-		frame._radianceScoreImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[0], gbufferUsage, false, &frame._radianceScoreImageInfo);
+		frame._radianceImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[0], gbufferUsage, false, &frame._radianceImageInfo);
 		frame._albedoEmissionImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[1], gbufferUsage, false, &frame._albedoEmissionImageInfo);
 		frame._metallicTransmissionIorImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[2], gbufferUsage, false, &frame._metallicTransmissionIorImageInfo);
 		frame._linearDepthImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[3], gbufferUsage, false, &frame._linearDepthImageInfo);
@@ -437,15 +437,16 @@ void Engine::createFrameImages() {
 		frame._specularAlbedoImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[8], debugViewUsage, false, &frame._specularAlbedoImageInfo);
 		frame._specHitDistImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[9], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, &frame._specHitDistImageInfo);
 		frame._dlssOutputImage = _allocator.createImage(swapChainExtent, FRAME_IMAGE_FORMATS[10], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, &frame._dlssOutputImageInfo);
+		frame._scoreImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[11], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, &frame._scoreImageInfo);
 
 		//TODO: Initialize other images...
 	}
 
 	_allocator.immediateSubmit([&](VkCommandBuffer commandBuffer) {
 		for (auto &frame : _frameImages) {
-			for (VkImage image : { frame._radianceScoreImage.image, frame._albedoEmissionImage.image, frame._metallicTransmissionIorImage.image,
+			for (VkImage image : { frame._radianceImage.image, frame._albedoEmissionImage.image, frame._metallicTransmissionIorImage.image,
 				frame._linearDepthImage.image, frame._normalRoughnessImage.image, frame._motionVectorImage.image,
-				frame._diffuseAlbedoImage.image, frame._specularAlbedoImage.image, frame._specHitDistImage.image, frame._dlssOutputImage.image /*Add other images here*/}) {
+				frame._diffuseAlbedoImage.image, frame._specularAlbedoImage.image, frame._specHitDistImage.image, frame._dlssOutputImage.image, frame._scoreImage.image /*Add other images here*/}) {
 				util::transitionImageLayout(commandBuffer, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
 			}
 		}
@@ -454,7 +455,7 @@ void Engine::createFrameImages() {
 
 void Engine::destroyFrameImages() {
 	for (auto &frame : _frameImages) {
-		_allocator.destroyImage(frame._radianceScoreImage);
+		_allocator.destroyImage(frame._radianceImage);
 		_allocator.destroyImage(frame._albedoEmissionImage);
 		_allocator.destroyImage(frame._metallicTransmissionIorImage);
 		_allocator.destroyImage(frame._linearDepthImage);
@@ -466,6 +467,7 @@ void Engine::destroyFrameImages() {
 		_allocator.destroyImage(frame._specularAlbedoImage);
 		_allocator.destroyImage(frame._specHitDistImage);
 		_allocator.destroyImage(frame._dlssOutputImage);
+		_allocator.destroyImage(frame._scoreImage);
 	}
 }
 
@@ -475,7 +477,7 @@ void Engine::initFrameImageDescriptors() {
 		FrameImages &frame = _frameImages[i];
 		const uint32_t base = i * static_cast<uint32_t>(FRAME_IMAGE_FORMATS.size());
 
-		writeImageDescriptor(base + 0, frame._radianceScoreImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
+		writeImageDescriptor(base + 0, frame._radianceImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 		writeImageDescriptor(base + 1, frame._albedoEmissionImageInfo, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 		writeImageDescriptor(base + 2, frame._metallicTransmissionIorImageInfo, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 		writeImageDescriptor(base + 3, frame._linearDepthImageInfo, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
@@ -486,6 +488,7 @@ void Engine::initFrameImageDescriptors() {
 		writeImageDescriptor(base + 8, frame._specularAlbedoImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 		writeImageDescriptor(base + 9, frame._specHitDistImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 		writeImageDescriptor(base + 10, frame._dlssOutputImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
+		writeImageDescriptor(base + 11, frame._scoreImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 	}
 	_allocator.flush(_imageHeap);
 }
@@ -1345,7 +1348,7 @@ void Engine::initPipelineRaster() {
 	VkPipelineRasterizationStateCreateInfo rasterizer{.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
 	rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
 	rasterizer.lineWidth = 1.f;
-	rasterizer.cullMode = VK_CULL_MODE_BACK_BIT;
+	rasterizer.cullMode = VK_CULL_MODE_NONE;
 	rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
 
 	//Disable MSAA
@@ -1538,7 +1541,7 @@ void Engine::initPipelineSelection() {
 	constexpr uint32_t imageSetOffset = offsetof(PushConstantsSelection, imageSet);
 
 	std::array mappings = {
-		frameImageMapping(0, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, imageSetOffset, 0 * imageStride, imageStride), // radiance score
+		frameImageMapping(0, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, imageSetOffset, 11 * imageStride, imageStride), // score
 		frameImageMapping(1, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 1 * imageStride, imageStride), // albedo-emission
 		frameImageMapping(2, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 2 * imageStride, imageStride), // metallic transmission ior
 		frameImageMapping(3, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 3 * imageStride, imageStride), // linear dpeth
@@ -2479,7 +2482,7 @@ void Engine::draw() {
 					img.imageFormat, img.imageExtent.width, img.imageExtent.height, rw);
 				};
 
-			auto color = res(frameImages._radianceScoreImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
+			auto color = res(frameImages._radianceImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
 			auto out = res(frameImages._dlssOutputImage, VK_IMAGE_ASPECT_COLOR_BIT, true);
 			auto depth = res(frameImages._hardwareDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT, false);
 			auto mv = res(frameImages._motionVectorImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
@@ -2753,7 +2756,7 @@ void Engine::init() {
 	_loaded = true;
 
 	//Load default scene
-	std::string path = (MODEL_NUMBER == 1) ? "./models/ABeautifulGame.glb" : "./models/cornellbox_canonical.glb";
+	std::string path = (MODEL_NUMBER == 1) ? "./models/living_room.glb" : "./models/cornellbox_canonical.glb";
 	loadScene(path);
 
 	createSharcBuffers();

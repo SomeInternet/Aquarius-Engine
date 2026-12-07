@@ -39,7 +39,7 @@ struct FrameResources {
 struct FrameImages {
 	//Given we're not accumulating, I think we ought to move a lot of the images here
 
-	AllocatedImage _radianceScoreImage{};
+	AllocatedImage _radianceImage{};
 	AllocatedImage _albedoEmissionImage{};
 	AllocatedImage _metallicTransmissionIorImage{};
 	AllocatedImage _linearDepthImage{};
@@ -53,8 +53,9 @@ struct FrameImages {
 	AllocatedImage _specularAlbedoImage{};
 	AllocatedImage _specHitDistImage{};
 	AllocatedImage _dlssOutputImage{};
+	AllocatedImage _scoreImage{};
 
-	VkImageViewCreateInfo _radianceScoreImageInfo{};
+	VkImageViewCreateInfo _radianceImageInfo{};
 	VkImageViewCreateInfo _albedoEmissionImageInfo{};
 	VkImageViewCreateInfo _metallicTransmissionIorImageInfo{};
 	VkImageViewCreateInfo _linearDepthImageInfo{};
@@ -67,6 +68,7 @@ struct FrameImages {
 	VkImageViewCreateInfo _specularAlbedoImageInfo{};
 	VkImageViewCreateInfo _specHitDistImageInfo{};
 	VkImageViewCreateInfo _dlssOutputImageInfo{};
+	VkImageViewCreateInfo _scoreImageInfo{};
 };
 
 struct VkbData {
@@ -105,7 +107,7 @@ constexpr int FRAME_IMAGE_SETS = FRAMES_IN_FLIGHT - 1;
 constexpr uint32_t RASTER_GBUFFER_SIZE = 5;
 
 constexpr std::array FRAME_IMAGE_FORMATS = {
-	VK_FORMAT_R32G32B32A32_SFLOAT, //Radiance, Score
+	VK_FORMAT_R16G16B16A16_SFLOAT, //Radiance
 	VK_FORMAT_R16G16B16A16_SFLOAT, //Albedo-Emission
 	VK_FORMAT_R8G8B8A8_UNORM, //Metallic, Transmission, IOR
 	VK_FORMAT_R32_SFLOAT, //Depth (for position reconstruction)
@@ -116,7 +118,8 @@ constexpr std::array FRAME_IMAGE_FORMATS = {
 	VK_FORMAT_R8G8B8A8_UNORM, //Diffuse albedo
 	VK_FORMAT_R8G8B8A8_UNORM, //Specular albedo
 	VK_FORMAT_R16_SFLOAT, //Specular hit distance
-	VK_FORMAT_R16G16B16A16_SFLOAT //DLSS Output image
+	VK_FORMAT_R16G16B16A16_SFLOAT, //DLSS Output image
+	VK_FORMAT_R32_SFLOAT //Selection score
 	//Other images here
 };
 

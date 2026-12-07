@@ -33,7 +33,7 @@ struct PushConstantsSelection {
     uint *fastNoise;
 }
 
-[[vk::binding(0, 0)]] RWTexture2D<float4> radianceScoreImage; // .w = score
+[[vk::binding(0, 0)]] RWTexture2D<float> scoreImage;
 [[vk::binding(1, 0)]] Texture2D<float4> albedoEmissionImage;
 [[vk::binding(2, 0)]] Texture2D<float4> metallicTransmissionIorImage;
 [[vk::binding(3, 0)]] Texture2D<float> depthImage;
@@ -176,9 +176,7 @@ void scorePass(uint2 px: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             score = computeScore(px, albedoEmission.xyz, metallicTransmissionIOR.x, normalRoughness.w, normal, viewDir, metallicTransmissionIOR.y, ior, wiWorld, beta);
             fb = packFirstBounce(wiWorld, beta);
         }
-        float4 radianceScore = radianceScoreImage[px];
-        radianceScore.w = score;
-        radianceScoreImage[px] = radianceScore;
+        scoreImage[px] = score;
 
         pc.firstBounce[px.y * pc.imageSize.x + px.x] = fb;
     }
@@ -218,7 +216,7 @@ void pickPass(uint2 px: SV_DispatchThreadID) {
         return;
     }
 
-    float score = radianceScoreImage[px].w;
+    float score = scoreImage[px];
     if (score <= 0.0f) {
         return;
     }
