@@ -1,7 +1,12 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <stb_image.h>
+#include <stb_image_write.h>
 #include <tiny_gltf.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
 #include <vk_mem_alloc.h>
 #include <cstddef>
 #include <format>
@@ -1715,6 +1720,218 @@ void Engine::initImgui() {
 		});
 }
 
+namespace {
+
+float halfToFloat(uint16_t h) {
+	const uint32_t sign = uint32_t(h >> 15) & 1u;
+	uint32_t exp = (h >> 10) & 0x1fu;
+	uint32_t mant = h & 0x3ffu;
+	uint32_t bits;
+	if (exp == 0) {
+		if (mant == 0) {
+			bits = sign << 31;
+		} else {
+			exp = 127 - 15 + 1;
+			while ((mant & 0x400u) == 0) {
+				mant <<= 1;
+				--exp;
+			}
+			mant &= 0x3ffu;
+			bits = (sign << 31) | (exp << 23) | (mant << 13);
+		}
+	} else if (exp == 31) {
+		bits = (sign << 31) | (0xffu << 23) | (mant << 13);
+	} else {
+		bits = (sign << 31) | ((exp + (127 - 15)) << 23) | (mant << 13);
+	}
+	float out;
+	std::memcpy(&out, &bits, sizeof(out));
+	return out;
+}
+
+uint8_t toU8(float x) {
+	return static_cast<uint8_t>(std::clamp(x, 0.f, 1.f) * 255.f + 0.5f);
+}
+
+uint32_t texelBytes(VkFormat format) {
+	switch (format) {
+	case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
+	case VK_FORMAT_R8G8B8A8_UNORM: return 4;
+	case VK_FORMAT_R32_SFLOAT: return 4;
+	case VK_FORMAT_R16G16_SFLOAT: return 4;
+	case VK_FORMAT_R16_SFLOAT: return 2;
+	default: return 0;
+	}
+}
+
+} // namespace
+
+void Engine::recordGBufferReadback(VkCommandBuffer commandBuffer) {
+	auto &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
+	const std::array<std::pair<const AllocatedImage *, GBufferVis>, 8> sources = {{
+		{ &frameImages._albedoEmissionImage, GBufferVis::FloatColor },
+		{ &frameImages._metallicTransmissionIorImage, GBufferVis::Unorm },
+		{ &frameImages._linearDepthImage, GBufferVis::Scalar },
+		{ &frameImages._normalRoughnessImage, GBufferVis::Normal },
+		{ &frameImages._motionVectorImage, GBufferVis::Motion },
+		{ &frameImages._diffuseAlbedoImage, GBufferVis::Unorm },
+		{ &frameImages._specularAlbedoImage, GBufferVis::Unorm },
+		{ &frameImages._specHitDistImage, GBufferVis::Scalar },
+	}};
+	const char *names[] = {
+		"albedo_emission", "metallic_transmission_ior", "depth", "normal_roughness",
+		"motion_vectors", "diffuse_albedo", "specular_albedo", "specular_hit_distance",
+	};
+
+	_gbufferSlices.clear();
+	VkDeviceSize cursor = 0;
+	for (size_t i = 0; i < sources.size(); ++i) {
+		const AllocatedImage &image = *sources[i].first;
+		const uint32_t bpp = texelBytes(image.imageFormat);
+		if (bpp == 0 || image.imageExtent.width == 0 || image.imageExtent.height == 0) continue;
+
+		const uint32_t rowBytes = (image.imageExtent.width * bpp + 3u) & ~3u;
+		GBufferSlice slice{};
+		slice.name = names[i];
+		slice.image = image.image;
+		slice.format = image.imageFormat;
+		slice.offset = cursor;
+		slice.width = image.imageExtent.width;
+		slice.height = image.imageExtent.height;
+		slice.rowBytes = rowBytes;
+		slice.vis = sources[i].second;
+		_gbufferSlices.push_back(slice);
+		cursor += VkDeviceSize(rowBytes) * image.imageExtent.height;
+		cursor = (cursor + 15u) & ~VkDeviceSize(15);
+	}
+	if (_gbufferSlices.empty()) return;
+
+	if (_gbufferReadback.loaded) _allocator.destroyBuffer(_gbufferReadback);
+	_gbufferReadback = _allocator.createBuffer(cursor, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_GPU_TO_CPU, true);
+
+	for (size_t i = 0; i < _gbufferSlices.size(); ++i) {
+		const GBufferSlice &slice = _gbufferSlices[i];
+
+		VkImageMemoryBarrier2 toCopy{ .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+		toCopy.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		toCopy.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+		toCopy.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+		toCopy.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+		toCopy.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+		toCopy.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		toCopy.image = slice.image;
+		toCopy.subresourceRange = init::imageSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT);
+		VkDependencyInfo toCopyDep{ .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+		toCopyDep.imageMemoryBarrierCount = 1;
+		toCopyDep.pImageMemoryBarriers = &toCopy;
+		vkCmdPipelineBarrier2(commandBuffer, &toCopyDep);
+
+		VkBufferImageCopy region{};
+		region.bufferOffset = slice.offset;
+		region.bufferRowLength = slice.rowBytes / texelBytes(slice.format);
+		region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+		region.imageExtent = { slice.width, slice.height, 1 };
+		vkCmdCopyImageToBuffer(commandBuffer, slice.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, _gbufferReadback.buffer, 1, &region);
+
+		VkImageMemoryBarrier2 toGeneral = toCopy;
+		toGeneral.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+		toGeneral.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+		toGeneral.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		toGeneral.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+		toGeneral.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+		toGeneral.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+		VkDependencyInfo toGeneralDep{ .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+		toGeneralDep.imageMemoryBarrierCount = 1;
+		toGeneralDep.pImageMemoryBarriers = &toGeneral;
+		vkCmdPipelineBarrier2(commandBuffer, &toGeneralDep);
+	}
+}
+
+void Engine::writeGBufferImages() {
+	if (!_gbufferReadback.loaded || _gbufferSlices.empty()) {
+		_gbufferSaveStatus = "G-buffer save failed: nothing to copy";
+		return;
+	}
+
+	_allocator.invalidate(_gbufferReadback);
+	const auto *bytes = static_cast<const uint8_t *>(_gbufferReadback.info.pMappedData);
+	std::filesystem::create_directories("gbuffer");
+
+	std::vector<uint8_t> rgba;
+	int written = 0;
+	for (const GBufferSlice &slice : _gbufferSlices) {
+		rgba.assign(size_t(slice.width) * slice.height * 4, 255);
+
+		auto pixel = [&](uint32_t x, uint32_t y) {
+			return bytes + slice.offset + VkDeviceSize(y) * slice.rowBytes + VkDeviceSize(x) * texelBytes(slice.format);
+		};
+
+		if (slice.vis == GBufferVis::Scalar) {
+			float peak = 0.f;
+			for (uint32_t y = 0; y < slice.height; ++y) {
+				for (uint32_t x = 0; x < slice.width; ++x) {
+					const uint8_t *p = pixel(x, y);
+					float v = 0.f;
+					if (slice.format == VK_FORMAT_R32_SFLOAT) std::memcpy(&v, p, sizeof(v));
+					else v = halfToFloat(*reinterpret_cast<const uint16_t *>(p));
+					if (std::isfinite(v) && v > 0.f && v < 65000.f) peak = std::max(peak, v);
+				}
+			}
+			const float scale = peak > 0.f ? 1.f / peak : 0.f;
+			for (uint32_t y = 0; y < slice.height; ++y) {
+				for (uint32_t x = 0; x < slice.width; ++x) {
+					const uint8_t *p = pixel(x, y);
+					float v = 0.f;
+					if (slice.format == VK_FORMAT_R32_SFLOAT) std::memcpy(&v, p, sizeof(v));
+					else v = halfToFloat(*reinterpret_cast<const uint16_t *>(p));
+					const uint8_t c = (std::isfinite(v) && v < 65000.f) ? toU8(v * scale) : 255;
+					uint8_t *dst = rgba.data() + (size_t(y) * slice.width + x) * 4;
+					dst[0] = dst[1] = dst[2] = c;
+				}
+			}
+		} else {
+			for (uint32_t y = 0; y < slice.height; ++y) {
+				for (uint32_t x = 0; x < slice.width; ++x) {
+					const uint8_t *p = pixel(x, y);
+					uint8_t *dst = rgba.data() + (size_t(y) * slice.width + x) * 4;
+					if (slice.vis == GBufferVis::Unorm) {
+						dst[0] = p[0];
+						dst[1] = p[1];
+						dst[2] = p[2];
+						dst[3] = 255;
+					} else if (slice.vis == GBufferVis::FloatColor || slice.vis == GBufferVis::Normal) {
+						float r = halfToFloat(*reinterpret_cast<const uint16_t *>(p));
+						float g = halfToFloat(*reinterpret_cast<const uint16_t *>(p + 2));
+						float b = halfToFloat(*reinterpret_cast<const uint16_t *>(p + 4));
+						if (slice.vis == GBufferVis::Normal) {
+							r = r * 0.5f + 0.5f;
+							g = g * 0.5f + 0.5f;
+							b = b * 0.5f + 0.5f;
+						}
+						dst[0] = toU8(r);
+						dst[1] = toU8(g);
+						dst[2] = toU8(b);
+					} else {
+						const float mx = halfToFloat(*reinterpret_cast<const uint16_t *>(p));
+						const float my = halfToFloat(*reinterpret_cast<const uint16_t *>(p + 2));
+						dst[0] = toU8(mx * float(slice.width) + 0.5f);
+						dst[1] = toU8(my * float(slice.height) + 0.5f);
+						dst[2] = 0;
+					}
+				}
+			}
+		}
+
+		const std::string path = std::format("gbuffer/{}.png", slice.name);
+		if (stbi_write_png(path.c_str(), int(slice.width), int(slice.height), 4, rgba.data(), int(slice.width) * 4)) ++written;
+	}
+
+	_allocator.destroyBuffer(_gbufferReadback);
+	_gbufferSlices.clear();
+	_gbufferSaveStatus = std::format("Wrote {} G-buffer images to ./gbuffer/", written);
+	std::cout << _gbufferSaveStatus << std::endl;
+}
+
 void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageView) {
 	//mouseOverImGuiWindow = io->WantCaptureMouse;
 
@@ -1749,6 +1966,10 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 		}
 		ImGui::EndCombo();
 	}
+
+	if (ImGui::Button("Save G-buffer")) _saveGBuffer = true;
+	ImGui::SetItemTooltip("Write every G-buffer target to ./gbuffer/ as a PNG");
+	if (!_gbufferSaveStatus.empty()) ImGui::TextUnformatted(_gbufferSaveStatus.c_str());
 
 	int maxBounces = _pcpt.maxBounces;
 	ImGui::SliderInt("Max bounces", &maxBounces, 1, 20);
@@ -2403,6 +2624,11 @@ void Engine::draw() {
 		util::transitionImageLayout(commandBuffer, swapChainImage, swapChainLayout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 	}
 
+	const bool saveGBuffer = _saveGBuffer;
+	if (saveGBuffer) {
+		_saveGBuffer = false;
+		recordGBufferReadback(commandBuffer);
+	}
 
 	VK_CHECK(vkEndCommandBuffer(commandBuffer));
 
@@ -2425,6 +2651,11 @@ void Engine::draw() {
 	VkSubmitInfo2 submit = init::submitInfo(&commandBufferSubmitInfo, signals.data(), waits.data(), signals.size(), waitCount);
 	VK_CHECK(vkQueueSubmit2(_queue, 1, &submit, currFrame._renderFence));
 	_sharcSemaphoreWait = true;
+
+	if (saveGBuffer) {
+		VK_CHECK(vkWaitForFences(_device, 1, &currFrame._renderFence, true, 10000000000));
+		writeGBufferImages();
+	}
 
 	//TODO: Present
 	VkPresentInfoKHR presentInfo{};
@@ -2510,7 +2741,7 @@ void Engine::init() {
 	_loaded = true;
 
 	//Load default scene
-	std::string path = "./models/cornellbox_canonical.glb";
+	std::string path = "./models/volcanic_obsidian_chamber.glb";
 	loadScene(path);
 
 	createSharcBuffers();
@@ -2578,6 +2809,7 @@ void Engine::cleanup() {
 		if (_scene.loaded) loader::destroyScene(_device, _allocator, _scene, _dispatchTable);
 
 		if (_envAliasTable.loaded) _allocator.destroyBuffer(_envAliasTable);
+		if (_gbufferReadback.loaded) _allocator.destroyBuffer(_gbufferReadback);
 
 		destroySwapChain();
 		destroyFrameImages();

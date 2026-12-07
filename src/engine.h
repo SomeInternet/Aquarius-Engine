@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <vector>
 
 #include <vulkan/vk_enum_string_helper.h>
@@ -210,6 +211,23 @@ private:
 
 	EngineDebugView _debugView{ EngineDebugView::PATHTRACED };
 
+	// One click copies every G-buffer image and writes ./gbuffer/*.png after the frame submits.
+	enum class GBufferVis : uint8_t { Unorm, FloatColor, Normal, Scalar, Motion };
+	struct GBufferSlice {
+		const char *name;
+		VkImage image;
+		VkFormat format;
+		VkDeviceSize offset;
+		uint32_t width;
+		uint32_t height;
+		uint32_t rowBytes;
+		GBufferVis vis;
+	};
+	bool _saveGBuffer{ false };
+	AllocatedBuffer _gbufferReadback{};
+	std::vector<GBufferSlice> _gbufferSlices;
+	std::string _gbufferSaveStatus;
+
 	//Vulkan raytracing objects
 	Scene _scene{};
 
@@ -345,6 +363,8 @@ private:
 	void initGPUHashMaps();
 
 	void drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageView);
+	void recordGBufferReadback(VkCommandBuffer commandBuffer);
+	void writeGBufferImages();
 	void rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags);
 	void draw();
 
