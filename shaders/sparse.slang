@@ -143,7 +143,7 @@ void rayGeneration() {
         payload.roughness = 1.h;
 
         HitObject hitObject = HitObject::TraceRay(tlas, 0, 0xFF, 0, 0, 0, ray, payload);
-        //ReorderThread(hitObject);
+        ReorderThread(hitObject);
         HitObject::Invoke<UpdateHitPayload>(tlas, hitObject, payload);
         seed = payload.seed;
 

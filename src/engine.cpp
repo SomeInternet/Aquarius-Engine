@@ -1460,7 +1460,7 @@ void Engine::initPipelineRaster() {
 	//Fun fact: since there are only 2 heaps at a time, Vulkan works out which heap a binding comes from by the type
 	std::array mappingsRaster = {
 		heapMapping(0, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, 0 * imageStride, imageStride),
-		heapMapping(1, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, (ENGINE_IMAGES + MAX_SWAPCHAIN_SIZE) * imageStride, imageStride),
+		heapMapping(1, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, (ENGINE_IMAGES + MAX_SWAPCHAIN_SIZE + HDR_IMAGES) * imageStride, imageStride),
 		heapMapping(2, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLER_BIT_EXT, 0, _samplerHeapLayout.stride)
 	};
 
@@ -2725,7 +2725,7 @@ void Engine::init() {
 	_loaded = true;
 
 	//Load default scene
-	std::string path = (MODEL_NUMBER == 1) ? "./models/pica_pica_scaled.glb" : "./models/cornellbox_canonical.glb";
+	std::string path = (MODEL_NUMBER == 1) ? "./models/ABeautifulGame.glb" : "./models/cornellbox_canonical.glb";
 	loadScene(path);
 
 	createSharcBuffers();

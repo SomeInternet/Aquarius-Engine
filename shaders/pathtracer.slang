@@ -33,10 +33,6 @@ void rayGeneration() {
     float prevRoughness = primary.roughness;
     uint depth = 0; // track bounces (sharc)
 
-    #if SHARC_QUERY
-        SharcParameters params = createSharcParams(pc.cam->camPos, sharcConfigBuffer[0], sharcHashEntries, sharcAccumulation, sharcResolved, sharcLockBuffer);
-    #endif
-
     float3 cachedRadiance = float3(0.f);
     bool hashMapQueried = false;
     float3 dir = primary.bounceDir; // incoming direction of the reconstruction ray
@@ -99,37 +95,7 @@ void rayGeneration() {
             cachedRadiance = select(isnan(cachedRadiance), float3(0.f), cachedRadiance);
         }
 
-        // SHARC is sampled only when the ORCA lookup missed. One bounce, so a SHARC hit ends the path.
-        bool shadedBySharc = false;
-#if SHARC_QUERY
-        if ((EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) == 0 && !hashMapQueried && (pc.flags & EngineStateFlags::SHARC) && hitObject.IsHit() && prevBsdfPdf > 0.f && (payload.throughput.b >= 0.f) && (payload.pdf > 0.f)) {
-            float hitLen = float(payload.hitLen);
-            float3 hitPos = ray.Origin + ray.Direction * hitLen;
-            float3 hitNor = fromOctahedral(payload.hitNor);
-            float voxelSize = HashGridGetVoxelSize(HashGridGetLevel(hitPos, params.hashGridParameters), params.hashGridParameters);
-            // cannot be shorter than voxel length
-            bool lengthCheck = hitLen > voxelSize * sqrt(3.f);
-
-            // cone spread eq from SHARC guide:
-            // 2.0∗ray.length∗sqrt(0.5∗a2/(1−a2)
-            float roughness = prevRoughness;
-            float alphaSq = roughness * roughness * roughness * roughness; // a is material SQUARED
-            bool widthCheck = (2.0f * hitLen * sqrt(0.5f * alphaSq / max(1.0f - alphaSq, 1e-6f))) > voxelSize;
-
-            SharcHitData hitData;
-            hitData.positionWorld = (pc.flags & EngineStateFlags::RAY_RECONSTRUCTION) ? jitterLookupPos(hitPos, hitNor, voxelSize) : hitPos;
-            hitData.normalWorld = hitNor;
-
-            float3 cacheData;
-            bool getSuccess = SharcGetCachedRadiance(params, hitData, cacheData, false);
-            if (lengthCheck && widthCheck && getSuccess) {
-                accumulatedLight += throughput * cacheData;
-                shadedBySharc = true;
-            }
-        }
-#endif
-
-        if ((EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) == 0 && !shadedBySharc) {
+        if ((EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) == 0) {
             if (hitObject.IsHit()) {
                 float3 directLight = float3(payload.directLight);
                 accumulatedLight += throughput * select(isnan(directLight), float3(0.f), directLight);
@@ -152,16 +118,6 @@ void rayGeneration() {
                            : depth == 1 ? float3(0.f, 1.f, 0.f)
                                         : float3(1.f, 0.f, 0.f);
     }
-
-    /*
-    if (pc.flags & EngineStateFlags::RAY_RECONSTRUCTION) {
-        radianceImage[DispatchRaysIndex().xy] = radianceImage[DispatchRaysIndex().xy] * float(pc.frameNum) / float(pc.frameNum + 1) +
-            float4(accumulatedLight, 1.f) * 1.f / float(pc.frameNum + 1);
-    } else {
-        radianceImage[DispatchRaysIndex().xy] = radianceImage[DispatchRaysIndex().xy] * float(pc.frameNum) / float(pc.frameNum + 1) +
-            float4(accumulatedLight, 1.f) * 1.f / float(pc.frameNum + 1);
-    }
-    */
 
     // Direct + first indirect light, plus the attenuated hashmap radiance for the rest of the path
     float3 finalColor = (EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) ? cachedRadiance : accumulatedLight + cachedRadiance;
