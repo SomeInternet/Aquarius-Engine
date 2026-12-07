@@ -254,6 +254,9 @@ private:
 
 	AllocatedBuffer _envAliasTable;
 
+	// For FAST noise (pixel picking)
+	AllocatedBuffer _fastNoiseBuffer{};
+
 	//For DLSS
 	NVSDK_NGX_Parameter *_ngxParams{ nullptr };
 	NVSDK_NGX_Handle *_ngxRrHandle{ nullptr };
@@ -355,6 +358,7 @@ private:
 	void downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap);
 	void updateSelection(VkCommandBuffer commandBuffer);
 
+	void loadFastNoise();
 	void createSparsePixelBuffers();
 
 	void initGPUHashMaps();

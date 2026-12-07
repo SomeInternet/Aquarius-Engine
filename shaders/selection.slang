@@ -30,6 +30,7 @@ struct PushConstantsSelection {
     uint32_t applySpecularHeuristics; // 0 to uniform threshold every pixell
     uint32_t applyBalancing; // 0 to skip bugeting, just for debugging
     uint imageSet;
+    uint *fastNoise;
 }
 
 [[vk::binding(0, 0)]] RWTexture2D<float4> radianceScoreImage; // .w = score
@@ -133,12 +134,20 @@ inline float computeScore(uint2 px, float3 albedo, float metallic, float roughne
 };
 
 // noise for proability in pickPass
-// from our good friend lol
-// TODO change to fast noise laster
-inline float pixelNoise(uint2 px) {
-    // R2 sequence: spreads picks out evenly; the frame offset makes it change every frame
-    float n = 0.7548776662f * float(px.x) + 0.5698402910f * float(px.y) + 0.6180339887f * float(pc.frameNum % 4096u);
-    return frac(n);
+#define NOISE_SIZE 128u
+#define NUM_SLICES 32u
+
+inline float pixelNoise(uint2 pixel) {
+    uint slice = pc.frameNum % NUM_SLICES;
+
+    uint cycle = pc.frameNum / NUM_SLICES;
+    uint2 offset = uint2(pcg(cycle), pcg(cycle ^ 0x9E3779B9u)) & (NOISE_SIZE - 1u);
+
+    uint2 pos = (pixel + offset) & (NOISE_SIZE - 1u);
+    uint index = (slice * NOISE_SIZE + pos.y) * NOISE_SIZE + pos.x;
+    uint byte = (pc.fastNoise[index >> 2] >> (index & 3u) * 8u) & 0xFFu;
+
+    return (float(byte) + 0.5f) * (1.0f / 256.0f);
 }
 
 // SCORE + SUM PASS ============================

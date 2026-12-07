@@ -41,7 +41,8 @@ static_assert(offsetof(PushConstantsSelection, firstBounce) == 24);
 static_assert(offsetof(PushConstantsSelection, imageSize) == 32);
 static_assert(offsetof(PushConstantsSelection, budget) == 44);
 static_assert(offsetof(PushConstantsSelection, imageSet) == 68);
-static_assert(sizeof(PushConstantsSelection) == 72);
+static_assert(offsetof(PushConstantsSelection, fastNoise) == 72);
+static_assert(sizeof(PushConstantsSelection) == 80);
 static_assert(sizeof(SparsePixel) == 4);
 static_assert(offsetof(SparsePixelList, pixels) == 4);
 static_assert(sizeof(SparsePixelList) == 4 + 4 * SPARSE_PIXEL_CAPACITY);
@@ -1588,6 +1589,7 @@ void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 	pc.thresholdRate = _selThresholdRate;
 	pc.mirrorMaxRate = _selMirrorMaxRate;
 	pc.roughnessMaxToConsider = _selRoughnessMax;
+	pc.fastNoise = _fastNoiseBuffer.address;
 
 	VkPushDataInfoEXT pushData{ .sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT };
 	pushData.offset = 0;
@@ -1641,6 +1643,32 @@ void Engine::initGPUHashMaps() {
 	_deletionQueue.push([=]() {
 		for (auto &hashMap : _hashMaps) hashMap.destroy(_allocator);
 		_hashMaps.clear();
+	});
+}
+
+// FAST noise for pixel picking
+void Engine::loadFastNoise() {
+	constexpr int DIMENSION = 128;
+	constexpr int NUM_SLICES = 32;
+	std::vector<uint8_t> noise(DIMENSION * DIMENSION * NUM_SLICES);
+
+	for (int i = 0; i < NUM_SLICES; ++i) {
+		std::string path = "./assets/fastnoise/real_uniform_gauss1_0_exp0101_separate05_" + std::to_string(i) + ".png";
+		int width, height, channels;
+		stbi_uc *pixel = stbi_load(path.c_str(), &width, &height, &channels, 4);
+
+		if (!pixel || width != DIMENSION || height != DIMENSION) {
+			throw std::runtime_error("bad fast noise");
+		}
+		for (int j = 0; j < DIMENSION * DIMENSION; ++j) {
+			noise[i * DIMENSION * DIMENSION + j] = pixel[j * 4];
+		}
+		stbi_image_free(pixel); 
+	}
+
+	_fastNoiseBuffer = _allocator.uploadBuffer(noise.data(), noise.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_MEMORY_USAGE_GPU_ONLY, false);
+	_deletionQueue.push([this]() {
+		_allocator.destroyBuffer(_fastNoiseBuffer);
 	});
 }
 
@@ -2292,12 +2320,6 @@ void Engine::draw() {
 	memcpy(configBuffer.info.pMappedData, &config, sizeof(config));
 	_allocator.flush(configBuffer);
 
-	uint32_t flags = 0;
-	if (_sharcEnabled) flags |= SHARC;
-	if (_sharcHeatmap) flags |= SHARC_HEATMAP;
-	if (_hashMapHeatMap) flags |= EngineStateFlags::GPU_HASH_MAP_HEAT_MAP;
-	_pcpt.flags = static_cast<EngineStateFlags>(flags);
-
 	updateSharc(commandBuffer);
 	downrezHashMap(commandBuffer, hashMap);
 	if (_sharcEnabled) resolveSharc(commandBuffer);
@@ -2589,6 +2611,7 @@ void Engine::init() {
 	createSharcBuffers();
 	initGPUHashMaps();
 	createSparsePixelBuffers();
+	loadFastNoise();
 
 	initPipelinePathtracer();
 	initPipelineRaster();
