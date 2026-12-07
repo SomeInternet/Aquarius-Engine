@@ -100,7 +100,6 @@ struct PushConstantsResolve {
 
 struct PushConstantsDownrez {
 	VkDeviceAddress hashMap;
-	VkDeviceAddress childAdded;
 	VkDeviceAddress currLayer;
 	VkDeviceAddress nextLayer;
 };
@@ -164,6 +163,7 @@ struct PushConstantsSelection {
 	uint32_t applySpecularHeuristics = 1;
 	uint32_t applyBalancing = 1;
 	uint32_t imageSet = 0;
+	VkDeviceAddress fastNoise;
 };
 
 struct FirstBounce { uint32_t wiOct, betaRG, betaBFlags; };

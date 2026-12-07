@@ -30,9 +30,10 @@ struct PushConstantsSelection {
     uint32_t applySpecularHeuristics; // 0 to uniform threshold every pixell
     uint32_t applyBalancing; // 0 to skip bugeting, just for debugging
     uint imageSet;
+    uint *fastNoise;
 }
 
-[[vk::binding(0, 0)]] RWTexture2D<float4> radianceScoreImage; // .w = score
+[[vk::binding(0, 0)]] RWTexture2D<float> scoreImage;
 [[vk::binding(1, 0)]] Texture2D<float4> albedoEmissionImage;
 [[vk::binding(2, 0)]] Texture2D<float4> metallicTransmissionIorImage;
 [[vk::binding(3, 0)]] Texture2D<float> depthImage;
@@ -47,7 +48,9 @@ PushConstantsSelection pc;
 inline float3 viewDirFromPixel(uint2 px) {
     float2 size = float2(pc.imageSize);
     float aspectRatio = size.x / size.y;
-    float2 pixel = float2(px) + 0.5f;
+    // Match the raster sample position used by primary-hit reconstruction.
+    // Camera jitter is zero when raster jitter is disabled.
+    float2 pixel = float2(px) + 0.5f - pc.cam->jitter;
     float2 ndc = float2((pixel.x - size.x * 0.5f) / (size.x * 0.5f),
                         (size.y * 0.5f - pixel.y) / (size.y * 0.5f));
 
@@ -131,12 +134,20 @@ inline float computeScore(uint2 px, float3 albedo, float metallic, float roughne
 };
 
 // noise for proability in pickPass
-// from our good friend lol
-// TODO change to fast noise laster
-inline float pixelNoise(uint2 px) {
-    // R2 sequence: spreads picks out evenly; the frame offset makes it change every frame
-    float n = 0.7548776662f * float(px.x) + 0.5698402910f * float(px.y) + 0.6180339887f * float(pc.frameNum % 4096u);
-    return frac(n);
+#define NOISE_SIZE 128u
+#define NUM_SLICES 32u
+
+inline float pixelNoise(uint2 pixel) {
+    uint slice = pc.frameNum % NUM_SLICES;
+
+    uint cycle = pc.frameNum / NUM_SLICES;
+    uint2 offset = uint2(pcg(cycle), pcg(cycle ^ 0x9E3779B9u)) & (NOISE_SIZE - 1u);
+
+    uint2 pos = (pixel + offset) & (NOISE_SIZE - 1u);
+    uint index = (slice * NOISE_SIZE + pos.y) * NOISE_SIZE + pos.x;
+    uint byte = (pc.fastNoise[index >> 2] >> (index & 3u) * 8u) & 0xFFu;
+
+    return (float(byte) + 0.5f) * (1.0f / 256.0f);
 }
 
 // SCORE + SUM PASS ============================
@@ -165,9 +176,7 @@ void scorePass(uint2 px: SV_DispatchThreadID, uint groupIndex: SV_GroupIndex) {
             score = computeScore(px, albedoEmission.xyz, metallicTransmissionIOR.x, normalRoughness.w, normal, viewDir, metallicTransmissionIOR.y, ior, wiWorld, beta);
             fb = packFirstBounce(wiWorld, beta);
         }
-        float4 radianceScore = radianceScoreImage[px];
-        radianceScore.w = score;
-        radianceScoreImage[px] = radianceScore;
+        scoreImage[px] = score;
 
         pc.firstBounce[px.y * pc.imageSize.x + px.x] = fb;
     }
@@ -207,7 +216,7 @@ void pickPass(uint2 px: SV_DispatchThreadID) {
         return;
     }
 
-    float score = radianceScoreImage[px].w;
+    float score = scoreImage[px];
     if (score <= 0.0f) {
         return;
     }

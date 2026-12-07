@@ -26,7 +26,6 @@
 // struct PushConstantsDownrez {
 //     HashMap *hashMap;
 
-//     uint32_t *childAdded;
 //     DownrezLayer *currLayer;
 //     DownrezLayer *nextLayer;
 // };
@@ -54,16 +53,15 @@ void main(uint32_t threadIdx: SV_DispatchThreadID) {
     InterlockedAdd(pcdr.hashMap->radianceBuffer[destIdx].x, radiance.x);
     InterlockedAdd(pcdr.hashMap->radianceBuffer[destIdx].y, radiance.y);
     InterlockedAdd(pcdr.hashMap->radianceBuffer[destIdx].z, radiance.z);
-    InterlockedAdd(pcdr.hashMap->countBuffer[destIdx], count);
 
-    //3) If child (coarse) voxel is not in the list, add the voxel to the list
-    //Off the top of my head, we could use a boolean array alongside the hash table to check
+    uint previousCount;
+    InterlockedAdd(pcdr.hashMap->countBuffer[destIdx], count, previousCount);
 
-    uint32_t wasChildAdded;
-    InterlockedCompareExchange(pcdr.childAdded[destIdx], 0u, 1u, wasChildAdded);
+    // 3) If child (coarse) voxel is not in the list, add the voxel to the list
+    // First thread to add count to child will win the race to add the child to the list
 
     // Original value 0 means this thread won the flag and must append the parent.
-    if (wasChildAdded == 0u) {
+    if (previousCount == 0u && count > 0u) {
         // add child to list
         int index;
         InterlockedAdd(pcdr.nextLayer->size, 1, index);

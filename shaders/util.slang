@@ -27,7 +27,6 @@ struct HashMap {
 struct PushConstantsDownrez {
     HashMap *hashMap;
 
-    uint32_t *childAdded;
     DownrezLayer *currLayer;
     DownrezLayer *nextLayer;
 };
@@ -151,7 +150,8 @@ enum EngineStateFlags : uint32_t {
     SHARC = 1 << 2,
     SHARC_HEATMAP = 1 << 3,
     GPU_HASH_MAP_HEATMAP = 1 << 4,
-    DEBUG_NO_CACHE = 1 << 5
+    DEBUG_NO_CACHE = 1 << 5,
+    SELECTION_DEBUG = 1 << 6
 };
 
 struct CameraData {
@@ -225,6 +225,7 @@ inline float3 fallbackTangent(float3 n) {
         float3(0.f, n.z, -n.y) / sqrt(n.y * n.y + n.z * n.z);
 }
 
+/*
 struct HitPayload {
     float3 throughput = {};
 
@@ -243,6 +244,18 @@ struct HitPayload {
     float hitLen = 0.f; // length of curr segment
     float roughness = 1.f; // rghness of surface
 
+}; */
+
+struct HitPayload {
+    half3 throughput = {};
+    half3 directLight = {};
+
+    uint2 seed = 0;
+
+    half hitLen = 0.h;
+    half roughness = 1.h;
+
+    half pdf = 0.h;
 };
 
 struct PointInfo {

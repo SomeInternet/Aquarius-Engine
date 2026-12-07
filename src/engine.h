@@ -40,7 +40,7 @@ struct FrameResources {
 struct FrameImages {
 	//Given we're not accumulating, I think we ought to move a lot of the images here
 
-	AllocatedImage _radianceScoreImage{};
+	AllocatedImage _radianceImage{};
 	AllocatedImage _albedoEmissionImage{};
 	AllocatedImage _metallicTransmissionIorImage{};
 	AllocatedImage _linearDepthImage{};
@@ -54,8 +54,9 @@ struct FrameImages {
 	AllocatedImage _specularAlbedoImage{};
 	AllocatedImage _specHitDistImage{};
 	AllocatedImage _dlssOutputImage{};
+	AllocatedImage _scoreImage{};
 
-	VkImageViewCreateInfo _radianceScoreImageInfo{};
+	VkImageViewCreateInfo _radianceImageInfo{};
 	VkImageViewCreateInfo _albedoEmissionImageInfo{};
 	VkImageViewCreateInfo _metallicTransmissionIorImageInfo{};
 	VkImageViewCreateInfo _linearDepthImageInfo{};
@@ -68,6 +69,7 @@ struct FrameImages {
 	VkImageViewCreateInfo _specularAlbedoImageInfo{};
 	VkImageViewCreateInfo _specHitDistImageInfo{};
 	VkImageViewCreateInfo _dlssOutputImageInfo{};
+	VkImageViewCreateInfo _scoreImageInfo{};
 };
 
 struct VkbData {
@@ -106,7 +108,7 @@ constexpr int FRAME_IMAGE_SETS = FRAMES_IN_FLIGHT - 1;
 constexpr uint32_t RASTER_GBUFFER_SIZE = 5;
 
 constexpr std::array FRAME_IMAGE_FORMATS = {
-	VK_FORMAT_R32G32B32A32_SFLOAT, //Radiance, Score
+	VK_FORMAT_R16G16B16A16_SFLOAT, //Radiance
 	VK_FORMAT_R16G16B16A16_SFLOAT, //Albedo-Emission
 	VK_FORMAT_R8G8B8A8_UNORM, //Metallic, Transmission, IOR
 	VK_FORMAT_R32_SFLOAT, //Depth (for position reconstruction)
@@ -117,7 +119,8 @@ constexpr std::array FRAME_IMAGE_FORMATS = {
 	VK_FORMAT_R8G8B8A8_UNORM, //Diffuse albedo
 	VK_FORMAT_R8G8B8A8_UNORM, //Specular albedo
 	VK_FORMAT_R16_SFLOAT, //Specular hit distance
-	VK_FORMAT_R16G16B16A16_SFLOAT //DLSS Output image
+	VK_FORMAT_R16G16B16A16_SFLOAT, //DLSS Output image
+	VK_FORMAT_R32_SFLOAT //Selection score
 	//Other images here
 };
 
@@ -208,6 +211,20 @@ private:
 	ImGuiIO *_io{ nullptr };
 	Camera _camera{};
 	CameraData _cameraData{}; //Persists across frames so prevViewProj carries last frame's matrix
+	Camera _cameraBeforeDriving{};
+	bool _driving{ false };
+	bool _wasDriving{ false };
+	int _drivingUpdateFrames{ 0 };
+	float _drivingElevation{ 0.1f };
+	glm::vec3 _drivingPosition{ 0.f };
+	float _drivingScale{ 40.f };
+	glm::vec3 _drivingEuler{ 0.f, 180.f, 0.f }; // Initial model orientation
+	glm::vec3 _drivingCameraOffset{ 0.f, 1.3f, 2.7f };
+	float _drivingHeading{ 0.f };
+	float _drivingSpeed{ 0.f };
+	float _drivingTurnSpeed{ 0.f };
+	float _drivingMaxSpeed{ 5.f };
+	float _drivingMaxTurnSpeed{ 90.f };
 
 	EngineDebugView _debugView{ EngineDebugView::PATHTRACED };
 
@@ -257,6 +274,9 @@ private:
 	VkImageViewCreateInfo _radianceImageViewCreateInfo;
 
 	AllocatedBuffer _envAliasTable;
+
+	// For FAST noise (pixel picking)
+	AllocatedBuffer _fastNoiseBuffer{};
 
 	//For DLSS
 	NVSDK_NGX_Parameter *_ngxParams{ nullptr };
@@ -310,6 +330,7 @@ private:
 	float _selThresholdRate{ 1.0f / 16.0f };
 	float _selMirrorMaxRate{ 1.0f };
 	float _selRoughnessMax{ 0.4f };
+	bool  _selDebugView{ false };
 
 	//Deletion queue to handle object destruction
 	//TODO: VkGuide, from which I got this implementation, mentioned a better way to do it, so that's something I might want to look into
@@ -358,6 +379,7 @@ private:
 	void downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap);
 	void updateSelection(VkCommandBuffer commandBuffer);
 
+	void loadFastNoise();
 	void createSparsePixelBuffers();
 
 	void initGPUHashMaps();
@@ -367,6 +389,7 @@ private:
 	void writeGBufferImages();
 	void rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags);
 	void draw();
+	void updateDriving(float deltaSeconds);
 
 	void resize();
 

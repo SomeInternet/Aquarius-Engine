@@ -3,6 +3,7 @@
 #include <glm/gtx/transform.hpp>
 #include <glm/gtx/matrix_decompose.hpp>
 #include <filesystem>
+#include <iterator>
 
 #include <tiny_gltf.h>
 #include <unordered_set>
@@ -180,6 +181,105 @@ static void traverseSceneGraph(const tinygltf::Model &model, int nodeIdx, int pa
     for (int childIdx : node.children) traverseSceneGraph(model, childIdx, nodeIdx, worldMatrix, instances, emissiveMeshes, emissiveInstances, nodes, updateOrder);
 }
 
+// Append the demo car before uploading, so it uses the existing material/mesh
+// tables and TLAS. The car is rigid and non-emissive; its animations are ignored.
+static int appendDrivingModel(tinygltf::Model &model) {
+    const char *path = "./models/car.glb";
+    if (!std::filesystem::exists(path)) return -1;
+    tinygltf::Model car;
+    tinygltf::TinyGLTF reader;
+    std::string err, warn;
+    if (!reader.LoadBinaryFromFile(&car, &err, &warn, path)) {
+        std::cout << "Driving model could not be loaded: " << err << std::endl;
+        return -1;
+    }
+
+    // Match the loader's mesh-only fallback for assets without a scene graph.
+    auto ensureScene = [](tinygltf::Model &asset) {
+        if (!asset.scenes.empty()) return;
+        asset.scenes.emplace_back();
+        asset.defaultScene = 0;
+        for (int i = 0; i < static_cast<int>(asset.meshes.size()); ++i) {
+            tinygltf::Node node;
+            node.mesh = i;
+            asset.scenes[0].nodes.push_back(static_cast<int>(asset.nodes.size()));
+            asset.nodes.push_back(node);
+        }
+    };
+    ensureScene(model);
+    ensureScene(car);
+
+    const int bufferOffset = static_cast<int>(model.buffers.size());
+    const int viewOffset = static_cast<int>(model.bufferViews.size());
+    const int accessorOffset = static_cast<int>(model.accessors.size());
+    const int imageOffset = static_cast<int>(model.images.size());
+    const int samplerOffset = static_cast<int>(model.samplers.size());
+    const int textureOffset = static_cast<int>(model.textures.size());
+    const int materialOffset = static_cast<int>(model.materials.size());
+    const int meshOffset = static_cast<int>(model.meshes.size());
+    const int nodeOffset = static_cast<int>(model.nodes.size());
+    auto offsetIndex = [](int &index, int offset) { if (index >= 0) index += offset; };
+
+    for (auto &view : car.bufferViews) offsetIndex(view.buffer, bufferOffset);
+    for (auto &accessor : car.accessors) {
+        offsetIndex(accessor.bufferView, viewOffset);
+        if (accessor.sparse.isSparse) {
+            offsetIndex(accessor.sparse.indices.bufferView, viewOffset);
+            offsetIndex(accessor.sparse.values.bufferView, viewOffset);
+        }
+    }
+    for (auto &image : car.images) offsetIndex(image.bufferView, viewOffset);
+    for (auto &texture : car.textures) {
+        offsetIndex(texture.source, imageOffset);
+        offsetIndex(texture.sampler, samplerOffset);
+    }
+    // The existing shader expects a material index even for an unassigned mesh.
+    const int defaultMaterial = static_cast<int>(car.materials.size());
+    car.materials.emplace_back();
+    for (auto &material : car.materials) {
+        offsetIndex(material.pbrMetallicRoughness.baseColorTexture.index, textureOffset);
+        offsetIndex(material.pbrMetallicRoughness.metallicRoughnessTexture.index, textureOffset);
+        offsetIndex(material.normalTexture.index, textureOffset);
+        offsetIndex(material.occlusionTexture.index, textureOffset);
+        offsetIndex(material.emissiveTexture.index, textureOffset);
+    }
+    for (auto &mesh : car.meshes) {
+        for (auto &primitive : mesh.primitives) {
+            offsetIndex(primitive.indices, accessorOffset);
+            if (primitive.material < 0) primitive.material = defaultMaterial;
+            offsetIndex(primitive.material, materialOffset);
+            for (auto &[name, accessor] : primitive.attributes) offsetIndex(accessor, accessorOffset);
+            for (auto &target : primitive.targets)
+                for (auto &[name, accessor] : target) offsetIndex(accessor, accessorOffset);
+        }
+    }
+    for (auto &node : car.nodes) {
+        offsetIndex(node.mesh, meshOffset);
+        for (auto &child : node.children) offsetIndex(child, nodeOffset);
+    }
+    tinygltf::Node root;
+    root.name = "Driving car";
+    for (int node : car.scenes[car.defaultScene >= 0 ? car.defaultScene : 0].nodes)
+        root.children.push_back(node + nodeOffset);
+
+    auto append = [](auto &dst, auto &src) {
+        dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+    };
+    append(model.buffers, car.buffers);
+    append(model.bufferViews, car.bufferViews);
+    append(model.accessors, car.accessors);
+    append(model.images, car.images);
+    append(model.samplers, car.samplers);
+    append(model.textures, car.textures);
+    append(model.materials, car.materials);
+    append(model.meshes, car.meshes);
+    append(model.nodes, car.nodes);
+    const int rootIndex = static_cast<int>(model.nodes.size());
+    model.nodes.push_back(root);
+    model.scenes[model.defaultScene >= 0 ? model.defaultScene : 0].nodes.push_back(rootIndex);
+    return rootIndex;
+}
+
 //Adapted from the Vulkan docs tutorial
 Scene loader::loadScene(VkDevice &device, Allocator &allocator, const std::string &file, 
     DeviceProperties &deviceProperties, vkb::DispatchTable &dispatchTable) {
@@ -196,6 +296,7 @@ Scene loader::loadScene(VkDevice &device, Allocator &allocator, const std::strin
 	if (!ret) throw std::runtime_error("Loader failed to load glTF file!");
 
 	Scene newScene{};
+	newScene.drivingRoot = appendDrivingModel(model);
 
     //Load the textures
     std::unordered_map<int, int> texToImg;
@@ -594,7 +695,10 @@ Scene loader::loadScene(VkDevice &device, Allocator &allocator, const std::strin
     if (!model.scenes.empty()) {
         const tinygltf::Scene &modelScene = model.scenes[model.defaultScene >= 0 ? model.defaultScene : 0];
 
-        for (int root : modelScene.nodes) traverseSceneGraph(model, root, -1, glm::mat4(1.f), instances, emissiveMeshes, emissiveInstances, newScene.nodes, newScene.updateOrder);
+        for (int root : modelScene.nodes) {
+            if (root == newScene.drivingRoot) newScene.drivingFirstInstance = instances.size();
+            traverseSceneGraph(model, root, -1, glm::mat4(1.f), instances, emissiveMeshes, emissiveInstances, newScene.nodes, newScene.updateOrder);
+        }
     }
     else {
         //Push the meshes with default transforms
@@ -708,8 +812,13 @@ Scene loader::loadScene(VkDevice &device, Allocator &allocator, const std::strin
     newScene.instanceNodes.reserve(instances.size());
 
     //Convert our instances into instances for Vulkan to use
-    for (auto &instance : instances) {
+    const size_t drivingFirstInstance = newScene.drivingFirstInstance;
+    newScene.drivingFirstInstance = 0;
+    for (size_t i = 0; i < instances.size(); ++i) {
+        auto &instance = instances[i];
         if (newScene.meshes[instance.mesh].subMeshes.empty()) continue; //Don't create an instance of a mesh that doesn't have triangles
+
+        if (i < drivingFirstInstance) ++newScene.drivingFirstInstance;
 
         newScene.instances.push_back(instance);
 
@@ -722,6 +831,7 @@ Scene loader::loadScene(VkDevice &device, Allocator &allocator, const std::strin
         vkInstance.instanceCustomIndex = firstSubMesh[instance.mesh]; //Sets the builtin index of our instance to our custom value
 
         vkInstance.mask = 0xFF; //TODO: Look more into this. Apparently this combined with a ray's cull mask allows you to have certain rays interact only with certain instances
+        if (newScene.drivingRoot >= 0 && i >= drivingFirstInstance) vkInstance.mask = 0;
         vkInstance.instanceShaderBindingTableRecordOffset = 0;
         vkInstance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
         vkInstance.accelerationStructureReference = newScene.meshes[instance.mesh].blas.address;
@@ -866,6 +976,8 @@ void loader::updateScene(VkDevice &device, Allocator &allocator, Scene &scene, v
         //Vulkan instances have a row-major transform matrix that is 3 by 4
         glm::mat4 transformRowMajor = glm::transpose(scene.nodeTransforms[scene.instanceNodes[i]]);
         memcpy(&instanceBuffer[i].transform, glm::value_ptr(transformRowMajor), sizeof(VkTransformMatrixKHR));
+        if (scene.drivingRoot >= 0 && static_cast<size_t>(i) >= scene.drivingFirstInstance)
+            instanceBuffer[i].mask = scene.drivingVisible ? 0xFF : 0;
     }
     allocator.flush(currInstanceBuffer);
 }

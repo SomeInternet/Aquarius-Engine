@@ -33,6 +33,7 @@ public:
 	glm::mat4 getProj(float aspect) const;
 
 	void setCamera(glm::vec3 origin, float theta, float phi);
+	void follow(glm::vec3 target, glm::vec3 offset);
 	const glm::vec3 &getOrigin();
 	const float &getTheta();
 	const float &getPhi();

@@ -1,5 +1,6 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <stb_image.h>
 #include <stb_image_write.h>
 #include <tiny_gltf.h>
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <vk_mem_alloc.h>
 #include <cstddef>
+#include <cmath>
 #include <format>
 
 #ifdef AQUARIUS_DLSS
@@ -26,6 +28,8 @@ struct ID3D12GraphicsCommandList;
 #endif
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
 #endif
+
+#define DEBUG_LABELS 1
 
 #include "engine.h"
 #include "init.h"
@@ -46,15 +50,15 @@ static_assert(offsetof(PushConstantsResolve, capacity) == 64);
 static_assert(offsetof(PushConstantsResolve, frameIndex) == 80);
 static_assert(sizeof(DownrezLayer) == 16);
 static_assert(offsetof(DownrezLayer, list) == 8);
-static_assert(sizeof(PushConstantsDownrez) == 32);
-static_assert(offsetof(PushConstantsDownrez, childAdded) == 8);
-static_assert(offsetof(PushConstantsDownrez, currLayer) == 16);
-static_assert(offsetof(PushConstantsDownrez, nextLayer) == 24);
+static_assert(sizeof(PushConstantsDownrez) == 24);
+static_assert(offsetof(PushConstantsDownrez, currLayer) == 8);
+static_assert(offsetof(PushConstantsDownrez, nextLayer) == 16);
 static_assert(offsetof(PushConstantsSelection, firstBounce) == 24);
 static_assert(offsetof(PushConstantsSelection, imageSize) == 32);
 static_assert(offsetof(PushConstantsSelection, budget) == 44);
 static_assert(offsetof(PushConstantsSelection, imageSet) == 68);
-static_assert(sizeof(PushConstantsSelection) == 72);
+static_assert(offsetof(PushConstantsSelection, fastNoise) == 72);
+static_assert(sizeof(PushConstantsSelection) == 80);
 static_assert(sizeof(SparsePixel) == 4);
 static_assert(offsetof(SparsePixelList, pixels) == 4);
 static_assert(sizeof(SparsePixelList) == 4 + 4 * SPARSE_PIXEL_CAPACITY);
@@ -62,6 +66,8 @@ static_assert(sizeof(SparsePixelList) == 4 + 4 * SPARSE_PIXEL_CAPACITY);
 #ifdef AQUARIUS_DLSS
 constexpr NVSDK_NGX_PerfQuality_Value perfQuality = NVSDK_NGX_PerfQuality_Value_DLAA;
 #endif
+
+#define MODEL_NUMBER 1
 
 //Helpers to, uh, help us set up the descriptors for the shaders
 static VkDescriptorSetAndBindingMappingEXT heapMapping(uint32_t binding, uint32_t set, VkSpirvResourceTypeFlagsEXT mask, 
@@ -136,6 +142,9 @@ void Engine::initVulkan() {
 #if _DEBUG
 		.request_validation_layers()
 		.set_debug_callback(debugCallback)
+#endif
+#if DEBUG_LABELS
+		.enable_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)
 #endif
 		;
 
@@ -423,12 +432,13 @@ void Engine::initSwapChainDescriptors() {
 
 void Engine::createFrameImages() {
 	VkExtent3D extent = VkExtent3D(_renderExtent.width, _renderExtent.height, 1);
+	VkExtent3D swapChainExtent = VkExtent3D(_swapChainExtent.width, _swapChainExtent.height, 1);
 
 	VkImageUsageFlags debugViewUsage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 	VkImageUsageFlags gbufferUsage = debugViewUsage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
 	for (auto &frame : _frameImages) {
-		frame._radianceScoreImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[0], gbufferUsage, false, &frame._radianceScoreImageInfo);
+		frame._radianceImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[0], gbufferUsage, false, &frame._radianceImageInfo);
 		frame._albedoEmissionImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[1], gbufferUsage, false, &frame._albedoEmissionImageInfo);
 		frame._metallicTransmissionIorImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[2], gbufferUsage, false, &frame._metallicTransmissionIorImageInfo);
 		frame._linearDepthImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[3], gbufferUsage, false, &frame._linearDepthImageInfo);
@@ -440,16 +450,17 @@ void Engine::createFrameImages() {
 		frame._diffuseAlbedoImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[7], debugViewUsage, false, &frame._diffuseAlbedoImageInfo);
 		frame._specularAlbedoImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[8], debugViewUsage, false, &frame._specularAlbedoImageInfo);
 		frame._specHitDistImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[9], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, &frame._specHitDistImageInfo);
-		frame._dlssOutputImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[10], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, &frame._dlssOutputImageInfo);
+		frame._dlssOutputImage = _allocator.createImage(swapChainExtent, FRAME_IMAGE_FORMATS[10], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, &frame._dlssOutputImageInfo);
+		frame._scoreImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[11], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, &frame._scoreImageInfo);
 
 		//TODO: Initialize other images...
 	}
 
 	_allocator.immediateSubmit([&](VkCommandBuffer commandBuffer) {
 		for (auto &frame : _frameImages) {
-			for (VkImage image : { frame._radianceScoreImage.image, frame._albedoEmissionImage.image, frame._metallicTransmissionIorImage.image,
+			for (VkImage image : { frame._radianceImage.image, frame._albedoEmissionImage.image, frame._metallicTransmissionIorImage.image,
 				frame._linearDepthImage.image, frame._normalRoughnessImage.image, frame._motionVectorImage.image,
-				frame._diffuseAlbedoImage.image, frame._specularAlbedoImage.image, frame._specHitDistImage.image, frame._dlssOutputImage.image /*Add other images here*/}) {
+				frame._diffuseAlbedoImage.image, frame._specularAlbedoImage.image, frame._specHitDistImage.image, frame._dlssOutputImage.image, frame._scoreImage.image /*Add other images here*/}) {
 				util::transitionImageLayout(commandBuffer, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
 			}
 		}
@@ -458,7 +469,7 @@ void Engine::createFrameImages() {
 
 void Engine::destroyFrameImages() {
 	for (auto &frame : _frameImages) {
-		_allocator.destroyImage(frame._radianceScoreImage);
+		_allocator.destroyImage(frame._radianceImage);
 		_allocator.destroyImage(frame._albedoEmissionImage);
 		_allocator.destroyImage(frame._metallicTransmissionIorImage);
 		_allocator.destroyImage(frame._linearDepthImage);
@@ -470,6 +481,7 @@ void Engine::destroyFrameImages() {
 		_allocator.destroyImage(frame._specularAlbedoImage);
 		_allocator.destroyImage(frame._specHitDistImage);
 		_allocator.destroyImage(frame._dlssOutputImage);
+		_allocator.destroyImage(frame._scoreImage);
 	}
 }
 
@@ -479,7 +491,7 @@ void Engine::initFrameImageDescriptors() {
 		FrameImages &frame = _frameImages[i];
 		const uint32_t base = i * static_cast<uint32_t>(FRAME_IMAGE_FORMATS.size());
 
-		writeImageDescriptor(base + 0, frame._radianceScoreImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
+		writeImageDescriptor(base + 0, frame._radianceImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 		writeImageDescriptor(base + 1, frame._albedoEmissionImageInfo, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 		writeImageDescriptor(base + 2, frame._metallicTransmissionIorImageInfo, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 		writeImageDescriptor(base + 3, frame._linearDepthImageInfo, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
@@ -490,6 +502,7 @@ void Engine::initFrameImageDescriptors() {
 		writeImageDescriptor(base + 8, frame._specularAlbedoImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 		writeImageDescriptor(base + 9, frame._specHitDistImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 		writeImageDescriptor(base + 10, frame._dlssOutputImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
+		writeImageDescriptor(base + 11, frame._scoreImageInfo, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL);
 	}
 	_allocator.flush(_imageHeap);
 }
@@ -599,10 +612,10 @@ void Engine::updateRenderExtent() {
 
 	NGX_DLSSD_GET_OPTIMAL_SETTINGS(_ngxParams, _vkbData.swapChain.extent.width, _vkbData.swapChain.extent.height, perfQuality,
 		&optWidth, &optHeight, &maxWidth, &maxHeight, &minWidth, &minHeight, &sharpness);
-	//_renderExtent.width = optWidth;
-	//_renderExtent.height = optHeight;
-	_renderExtent.width = _vkbData.swapChain.extent.width;
-	_renderExtent.height = _vkbData.swapChain.extent.height;
+	_renderExtent.width = optWidth;
+	_renderExtent.height = optHeight;
+	//_renderExtent.width = _vkbData.swapChain.extent.width;
+	//_renderExtent.height = _vkbData.swapChain.extent.height;
 #else
 	_renderExtent = _swapChainExtent;
 #endif
@@ -1051,6 +1064,12 @@ void Engine::createSharcBuffers() {
 }
 
 void Engine::updateSharc(VkCommandBuffer commandBuffer) {
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	depthLabel.pLabelName = "Sparse pass";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
 	auto &configBuffer = getCurrFrame()._sharcConfigBuffer;
 
 	PushDataSharc push{};
@@ -1076,6 +1095,10 @@ void Engine::updateSharc(VkCommandBuffer commandBuffer) {
 	uint32_t maxSparse = std::min<uint32_t>(_renderExtent.width * _renderExtent.height, SPARSE_PIXEL_CAPACITY);
 	_dispatchTable.cmdTraceRaysKHR(commandBuffer, &_sharcUpdateRayGenerationRegion, &_sharcUpdateMissRegion, &_sharcUpdateHitRegion, &_sharcUpdateCallRegion,
 		maxSparse, 1, 1);
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 }
 
 void Engine::initPipelineResolve() {
@@ -1142,12 +1165,18 @@ void Engine::initPipelineDownrez() {
 }
 
 void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
-	constexpr size_t bufferCount = 8;
+	constexpr size_t bufferCount = 7;
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	depthLabel.pLabelName = "Hash map downrez";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
+
 	const std::array<VkBuffer, bufferCount> buffers = {
 		hashmap.radianceBuffer.buffer,
 		hashmap.countBuffer.buffer,
 		hashmap.childAddressBuffer.buffer,
-		hashmap.childAdded.buffer,
 		hashmap.downrezLists[0].buffer,
 		hashmap.downrezLists[1].buffer,
 		hashmap.downrezLayerBuffers[0].buffer,
@@ -1191,9 +1220,7 @@ void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
 			VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
 		// The shader comment: the next layer's counter is zeroed before the dispatch.
-		// childAdded keeps a coarse voxel from being appended once per fine child.
 		vkCmdFillBuffer(commandBuffer, hashmap.downrezLayerBuffers[next].buffer, offsetof(DownrezLayer, size), sizeof(uint32_t), 0);
-		vkCmdFillBuffer(commandBuffer, hashmap.childAdded.buffer, 0, VK_WHOLE_SIZE, 0);
 
 		barrier(
 			VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
@@ -1203,7 +1230,6 @@ void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
 
 		PushConstantsDownrez pc{};
 		pc.hashMap = hashmap.hashMapUniformBuffer.address;
-		pc.childAdded = hashmap.childAdded.address;
 		pc.currLayer = hashmap.downrezLayerBuffers[curr].address;
 		pc.nextLayer = hashmap.downrezLayerBuffers[next].address;
 
@@ -1224,9 +1250,20 @@ void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
 		VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
 		VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 }
 
 void Engine::resolveSharc(VkCommandBuffer commandBuffer) {
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	depthLabel.pLabelName = "SHaRC Resolve Pass";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
+
 	const glm::vec3 cameraPosition = _cameraData.camPos;
 	if (!_sharcCameraInitialized) {
 		_sharcCameraPositionPrev = cameraPosition;
@@ -1302,6 +1339,10 @@ void Engine::resolveSharc(VkCommandBuffer commandBuffer) {
 		VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 
 	_sharcCameraPositionPrev = cameraPosition;
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 }
 
 void Engine::initPipelineRaster() {
@@ -1323,7 +1364,7 @@ void Engine::initPipelineRaster() {
 	VkPipelineRasterizationStateCreateInfo rasterizer{.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
 	rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
 	rasterizer.lineWidth = 1.f;
-	rasterizer.cullMode = VK_CULL_MODE_BACK_BIT;
+	rasterizer.cullMode = VK_CULL_MODE_NONE;
 	rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
 
 	//Disable MSAA
@@ -1439,7 +1480,7 @@ void Engine::initPipelineRaster() {
 	//Fun fact: since there are only 2 heaps at a time, Vulkan works out which heap a binding comes from by the type
 	std::array mappingsRaster = {
 		heapMapping(0, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, 0 * imageStride, imageStride),
-		heapMapping(1, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, (ENGINE_IMAGES + MAX_SWAPCHAIN_SIZE) * imageStride, imageStride),
+		heapMapping(1, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT, (ENGINE_IMAGES + MAX_SWAPCHAIN_SIZE + HDR_IMAGES) * imageStride, imageStride),
 		heapMapping(2, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLER_BIT_EXT, 0, _samplerHeapLayout.stride)
 	};
 
@@ -1516,7 +1557,7 @@ void Engine::initPipelineSelection() {
 	constexpr uint32_t imageSetOffset = offsetof(PushConstantsSelection, imageSet);
 
 	std::array mappings = {
-		frameImageMapping(0, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, imageSetOffset, 0 * imageStride, imageStride), // radiance score
+		frameImageMapping(0, 0, VK_SPIRV_RESOURCE_TYPE_READ_WRITE_IMAGE_BIT_EXT, imageSetOffset, 11 * imageStride, imageStride), // score
 		frameImageMapping(1, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 1 * imageStride, imageStride), // albedo-emission
 		frameImageMapping(2, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 2 * imageStride, imageStride), // metallic transmission ior
 		frameImageMapping(3, 0, VK_SPIRV_RESOURCE_TYPE_SAMPLED_IMAGE_BIT_EXT,    imageSetOffset, 3 * imageStride, imageStride), // linear dpeth
@@ -1557,6 +1598,13 @@ void Engine::initPipelineSelection() {
 
 void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 	auto &frame = getCurrFrame();
+
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	depthLabel.pLabelName = "Selection passes";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
 
 	// memory barrier before reset in case prev frame is still using the buffers
 	{
@@ -1605,6 +1653,7 @@ void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 	pc.thresholdRate = _selThresholdRate;
 	pc.mirrorMaxRate = _selMirrorMaxRate;
 	pc.roughnessMaxToConsider = _selRoughnessMax;
+	pc.fastNoise = _fastNoiseBuffer.address;
 
 	VkPushDataInfoEXT pushData{ .sType = VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT };
 	pushData.offset = 0;
@@ -1650,6 +1699,10 @@ void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 		dep.pMemoryBarriers = &barrier;
 		vkCmdPipelineBarrier2(commandBuffer, &dep);
 	}
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 }
 
 void Engine::initGPUHashMaps() {
@@ -1658,6 +1711,32 @@ void Engine::initGPUHashMaps() {
 	_deletionQueue.push([=]() {
 		for (auto &hashMap : _hashMaps) hashMap.destroy(_allocator);
 		_hashMaps.clear();
+	});
+}
+
+// FAST noise for pixel picking
+void Engine::loadFastNoise() {
+	constexpr int DIMENSION = 128;
+	constexpr int NUM_SLICES = 32;
+	std::vector<uint8_t> noise(DIMENSION * DIMENSION * NUM_SLICES);
+
+	for (int i = 0; i < NUM_SLICES; ++i) {
+		std::string path = "./assets/fastnoise/real_uniform_gauss1_0_exp0101_separate05_" + std::to_string(i) + ".png";
+		int width, height, channels;
+		stbi_uc *pixel = stbi_load(path.c_str(), &width, &height, &channels, 4);
+
+		if (!pixel || width != DIMENSION || height != DIMENSION) {
+			throw std::runtime_error("bad fast noise");
+		}
+		for (int j = 0; j < DIMENSION * DIMENSION; ++j) {
+			noise[i * DIMENSION * DIMENSION + j] = pixel[j * 4];
+		}
+		stbi_image_free(pixel); 
+	}
+
+	_fastNoiseBuffer = _allocator.uploadBuffer(noise.data(), noise.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_MEMORY_USAGE_GPU_ONLY, false);
+	_deletionQueue.push([this]() {
+		_allocator.destroyBuffer(_fastNoiseBuffer);
 	});
 }
 
@@ -2001,6 +2080,9 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 		if (ImGui::Checkbox("Budget balancing", &_selBalancing)) _frameNum = 0;
 		ImGui::SetItemTooltip("Off = skip rescaling scores to the budget (debug)");
 
+		ImGui::Checkbox("Show picked pixels", &_selDebugView);
+		ImGui::SetItemTooltip("Green = picked for the sparse pass, black = not picked");
+
 		ImGui::BeginDisabled(!_selSpecularHeuristics);
 		if (ImGui::SliderFloat("Threshold rate", &_selThresholdRate, 0.f, 1.f, "%.4f")) _frameNum = 0;
 		if (ImGui::SliderFloat("Mirror max rate", &_selMirrorMaxRate, 0.f, 1.f)) _frameNum = 0;
@@ -2026,6 +2108,22 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 
 	if (ImGui::SliderFloat("SHaRC scene scale", &_sharcSceneScale, 1.f, 200.f)) _frameNum = 0;
 
+	if (ImGui::CollapsingHeader("Demo Car", ImGuiTreeNodeFlags_DefaultOpen)) {
+		const bool available = _scene.drivingRoot >= 0 && _scene.drivingFirstInstance < _scene.instances.size();
+		ImGui::BeginDisabled(!available);
+		ImGui::Checkbox("Driving mode", &_driving);
+		ImGui::EndDisabled();
+		if (!available) ImGui::TextWrapped("Need a non-emissive car at models/car.glb");
+		ImGui::DragFloat("Car Y elevation", &_drivingElevation, .01f);
+		ImGui::DragFloat("Car scale", &_drivingScale, .1f, .0001f, 1000.f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::DragFloat3("Car Euler rotation (deg)", &_drivingEuler.x, .1f);
+		ImGui::DragFloat("Max speed", &_drivingMaxSpeed, .01f, 0.f, 1000.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::DragFloat("Max turn speed (deg/s)", &_drivingMaxTurnSpeed, .1f, 0.f, 360.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::DragFloat3("Follow camera offset", &_drivingCameraOffset.x, .01f);
+		ImGui::TextUnformatted("W: accelerate / S: brake / A,D: steer / F1: toggle UI");
+	}
+
+	ImGui::BeginDisabled(_driving);
 	float theta = _camera.getTheta();
 	ImGui::InputFloat("Theta", &theta);
 
@@ -2036,6 +2134,7 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 	ImGui::InputFloat3("Origin", reinterpret_cast<float *>(&origin));
 
 	_camera.setCamera(origin, theta, phi);
+	ImGui::EndDisabled();
 
 	ImGui::End();
 	ImGui::Render();
@@ -2077,6 +2176,13 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	FrameResources &currFrame = getCurrFrame();
 	FrameImages &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
 
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	depthLabel.pLabelName = "Depth pass";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
+
 	//Shift last frame's view-projection into prev, compute the new one, and upload to this frame's buffer
 	_camera.toCameraData(_cameraData, float(_renderExtent.width) / float(_renderExtent.height));
 
@@ -2084,7 +2190,9 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	float scale = float(_swapChainExtent.width) / float(_renderExtent.width);
 	uint32_t phases = std::max(32u, static_cast<uint32_t>(8.f * scale * scale));
 	uint32_t idx = _totalFrames % phases + 1;
-	_cameraData.jitter = _debugNoJitter ? glm::vec2(0.f) : glm::vec2(halton(idx, 2) - .5f, halton(idx, 3) - .5f);
+	// Share only the jitter actually applied by rasterization with all camera-ray consumers.
+	const bool jitterActive = !_debugNoJitter && (flags & EngineStateFlags::RAY_RECONSTRUCTION) != 0;
+	_cameraData.jitter = jitterActive ? glm::vec2(halton(idx, 2) - .5f, halton(idx, 3) - .5f) : glm::vec2(0.f);
 	_cameraData.clipJitter = (glm::vec2(2.f) * _cameraData.jitter) / glm::vec2(float(_renderExtent.width), -float(_renderExtent.height));
 
 	memcpy(currFrame._cameraBuffer.info.pMappedData, &_cameraData, sizeof(CameraData));
@@ -2128,6 +2236,7 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 
 	//Perform raster draw loop
 	for (uint32_t instanceIdx = 0; instanceIdx < _scene.instances.size(); ++instanceIdx) {
+		if (_scene.drivingRoot >= 0 && instanceIdx >= _scene.drivingFirstInstance && !_scene.drivingVisible) continue;
 		const auto &instance = _scene.instances[instanceIdx];
 		const auto &mesh = _scene.meshes[instance.mesh];
 
@@ -2152,6 +2261,15 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	}
 
 	vkCmdEndRendering(commandBuffer);
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+
+	VkDebugUtilsLabelEXT gBufferLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	gBufferLabel.pLabelName = "GBuffer pass";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &gBufferLabel);
+#endif
 
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, _pipelineRaster);
 
@@ -2221,6 +2339,7 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 
 	//Perform raster draw loop
 	for (uint32_t instanceIdx = 0; instanceIdx < _scene.instances.size(); ++instanceIdx) {
+		if (_scene.drivingRoot >= 0 && instanceIdx >= _scene.drivingFirstInstance && !_scene.drivingVisible) continue;
 		const auto &instance = _scene.instances[instanceIdx];
 		const auto &mesh = _scene.meshes[instance.mesh];
 
@@ -2277,6 +2396,62 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	postRasterDependency.pImageMemoryBarriers = postRasterAttachmentBarriers.data();
 
 	vkCmdPipelineBarrier2(commandBuffer, &postRasterDependency);
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
+}
+
+void Engine::updateDriving(float deltaSeconds) {
+	if (_scene.drivingRoot < 0) return;
+	if (_driving != _wasDriving) {
+		if (_driving) {
+			_cameraBeforeDriving = _camera;
+			_drivingPosition = glm::vec3(0.f, _drivingElevation, 0.f);
+			_drivingHeading = 0.f;
+		} else {
+			_camera = _cameraBeforeDriving;
+		}
+		_drivingSpeed = _drivingTurnSpeed = 0.f;
+		_wasDriving = _driving;
+		_drivingUpdateFrames = FRAMES_IN_FLIGHT + 1;
+		_rrReset = true;
+	}
+	_scene.drivingVisible = _driving;
+	if (!_driving) return;
+
+	
+	constexpr float acceleration = 4.f;
+	constexpr float turnAcceleration = 180.f;
+	float dt = glm::clamp(deltaSeconds, 0.f, .1f);
+	const bool focused = (SDL_GetWindowFlags(_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+	if (!focused) dt = 0.f;
+	const bool *keys = SDL_GetKeyboardState(nullptr);
+	const bool acceptInput = focused && (!_showGui || !_io->WantCaptureKeyboard);
+	float power = acceptInput ? float(keys[SDL_SCANCODE_W]) - float(keys[SDL_SCANCODE_S]) : 0.f;
+	float steering = acceptInput ? float(keys[SDL_SCANCODE_A]) - float(keys[SDL_SCANCODE_D]) : 0.f;
+
+	// clamped acceleration
+	_drivingSpeed = glm::clamp(_drivingSpeed + power * acceleration * dt, 0.f, _drivingMaxSpeed);
+
+	//clamped turning
+	float speedFactor = glm::clamp(_drivingSpeed / _drivingMaxSpeed, 0.f, 1.f);
+	float targetTurnSpeed = steering * _drivingMaxTurnSpeed * speedFactor;
+	_drivingTurnSpeed += glm::clamp(targetTurnSpeed - _drivingTurnSpeed, -turnAcceleration * dt, turnAcceleration * dt);
+	_drivingTurnSpeed = glm::clamp(_drivingTurnSpeed, -_drivingMaxTurnSpeed, _drivingMaxTurnSpeed);
+	_drivingHeading = std::remainder(_drivingHeading + glm::radians(_drivingTurnSpeed) * dt, 2.f * PI);
+	glm::quat heading = glm::angleAxis(_drivingHeading, glm::vec3(0.f, 1.f, 0.f));
+
+	// calculate new position
+	_drivingPosition += heading * glm::vec3(0.f, 0.f, -_drivingSpeed * dt);
+	_drivingPosition.y = _drivingElevation;
+
+	Node &car = _scene.nodes[_scene.drivingRoot];
+	car.trans = _drivingPosition;
+	car.rot = heading * glm::quat(glm::radians(_drivingEuler));
+	car.scale = glm::vec3(_drivingScale);
+	// update camera
+	_camera.follow(_drivingPosition, heading * _drivingCameraOffset);
 }
 
 void Engine::draw() {
@@ -2295,6 +2470,7 @@ void Engine::draw() {
 #endif
 	if (rrActive) flags |= EngineStateFlags::RAY_RECONSTRUCTION;
 	if (_debugNoCache) flags |= EngineStateFlags::DEBUG_NO_CACHE;
+	if (_selDebugView) flags |= EngineStateFlags::SELECTION_DEBUG;
 
 	_pcpt.flags = static_cast<EngineStateFlags>(flags);
 
@@ -2345,8 +2521,10 @@ void Engine::draw() {
 	_elapsed = _prev == 0 ? 1000.0 / 60.0 : static_cast<double>(microseconds - _prev) / 1000.0;
 	_prev = microseconds;
 
-	if (_scene.animated) {
+	updateDriving(static_cast<float>(_elapsed / 1000.0));
+	if (_scene.animated || _driving || _drivingUpdateFrames > 0) {
 		_frameNum = 0;
+		if (_drivingUpdateFrames > 0) --_drivingUpdateFrames;
 
 		uint32_t frameIdx = _totalFrames % (FRAMES_IN_FLIGHT + 1);
 
@@ -2363,6 +2541,13 @@ void Engine::draw() {
 
 		VkAccelerationStructureBuildRangeInfoKHR tlasRange{};
 		tlasRange.primitiveCount = instanceCount;
+
+#if DEBUG_LABELS
+		VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+		depthLabel.pLabelName = "TLAS Rebuild";
+
+		_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
 
 		//The TLAS and its scratch buffer are shared by every frame in flight
 		VkMemoryBarrier2 preBuildBarrier{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
@@ -2388,11 +2573,22 @@ void Engine::draw() {
 		dependency.pMemoryBarriers = &barrier;
 
 		vkCmdPipelineBarrier2(commandBuffer, &dependency);
+
+#if DEBUG_LABELS
+		_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 	}
 	_frameNum = 0;
 
 	rasterize(commandBuffer, _pcpt.flags);
 	updateSelection(commandBuffer); // pixel picking
+
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT hashClearLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	hashClearLabel.pLabelName = "Hash map clear";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &hashClearLabel);
+#endif
 
 	// Previous frame's trace may still be touching these shared buffers
 	VkMemoryBarrier2 preClear{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
@@ -2429,7 +2625,11 @@ void Engine::draw() {
 	postDep.pMemoryBarriers = &postClear;
 
 	vkCmdPipelineBarrier2(commandBuffer, &postDep);
-		
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
+
 	_pcpt.cam = getCurrFrame()._cameraBuffer.address;
 	_pcpt.frameNum = _frameNum;
 	_pcpt.tlas = _scene.tlas.address;
@@ -2450,6 +2650,13 @@ void Engine::draw() {
 	downrezHashMap(commandBuffer, hashMap);
 	if (_sharcEnabled) resolveSharc(commandBuffer);
 
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT pathtraceLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	pathtraceLabel.pLabelName = "Pathtrace";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &pathtraceLabel);
+#endif
+
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, _pipelinePathtracer);
 
 	PushDataSharc pushPt{};
@@ -2468,6 +2675,10 @@ void Engine::draw() {
 	_dispatchTable.cmdPushDataEXT(commandBuffer, &pushDataPt);
 	_dispatchTable.cmdTraceRaysKHR(commandBuffer, &_rayGenerationRegion, &_missRegion, &_hitRegion, &_callRegion, _renderExtent.width, _renderExtent.height, 1);
 
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
+
 	VkImage swapChainImage = _swapChainImages[swapChainImageIndex];
 	VkImageLayout swapChainLayout;
 
@@ -2477,6 +2688,13 @@ void Engine::draw() {
 #ifdef AQUARIUS_DLSS
 		if (rrActive) {
 			auto &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
+
+#if DEBUG_LABELS
+			VkDebugUtilsLabelEXT dlssLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+			dlssLabel.pLabelName = "DLSS Ray Reconstruction";
+
+			_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &dlssLabel);
+#endif
 
 			//Set up a barrier to ensure the radiance image (and accompanying guides) have been properly written to and their changes are visible
 			//TODO: Investigate to see if we can tune this barrier
@@ -2496,7 +2714,7 @@ void Engine::draw() {
 					img.imageFormat, img.imageExtent.width, img.imageExtent.height, rw);
 				};
 
-			auto color = res(frameImages._radianceScoreImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
+			auto color = res(frameImages._radianceImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
 			auto out = res(frameImages._dlssOutputImage, VK_IMAGE_ASPECT_COLOR_BIT, true);
 			auto depth = res(frameImages._hardwareDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT, false);
 			auto mv = res(frameImages._motionVectorImage, VK_IMAGE_ASPECT_COLOR_BIT, false);
@@ -2548,12 +2766,24 @@ void Engine::draw() {
 
 			_dispatchTable.cmdBindResourceHeapEXT(commandBuffer, &imageHeapBind);
 			_dispatchTable.cmdBindSamplerHeapEXT(commandBuffer, &samplerHeapBind);
+
+#if DEBUG_LABELS
+			_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 		}
+#endif
+
+#if DEBUG_LABELS
+		VkDebugUtilsLabelEXT postLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+		postLabel.pLabelName = "Post";
+
+		_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &postLabel);
 #endif
 
 		//Now do the post pass
 		//Transition the swap chain image layout for writing from the post process compute
-		util::transitionImageLayout(commandBuffer, swapChainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+		util::transitionImageLayout(commandBuffer, swapChainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+			VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
 		swapChainLayout = VK_IMAGE_LAYOUT_GENERAL;
 
 		//Call the post process
@@ -2571,8 +2801,19 @@ void Engine::draw() {
 		pushDataPost.data = { &pcp, sizeof(PushConstantsPost) };
 		_dispatchTable.cmdPushDataEXT(commandBuffer, &pushDataPost);
 		vkCmdDispatch(commandBuffer, (_swapChainExtent.width + 15) / 16, (_swapChainExtent.height + 15) / 16, 1);
+
+#if DEBUG_LABELS
+		_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 	}
 	else { //This conditional is rather...distended lol
+#if DEBUG_LABELS
+		VkDebugUtilsLabelEXT debugViewLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+		debugViewLabel.pLabelName = "Debug view blit";
+
+		_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &debugViewLabel);
+#endif
+
 		//Blit the selected g-buffer image straight into the swap chain
 		const AllocatedImage *debugImage = nullptr;
 		auto &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
@@ -2610,15 +2851,31 @@ void Engine::draw() {
 		blitInfo.filter = VK_FILTER_NEAREST; //Linear filtering isn't guaranteed for R32_SFLOAT (depth)
 
 		vkCmdBlitImage2(commandBuffer, &blitInfo);
+
+#if DEBUG_LABELS
+		_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 	}
 
 	if (_showGui) {
-		util::transitionImageLayout(commandBuffer, swapChainImage, swapChainLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+#if DEBUG_LABELS
+		VkDebugUtilsLabelEXT imguiLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+		imguiLabel.pLabelName = "ImGui";
+
+		_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &imguiLabel);
+#endif
+
+		util::transitionImageLayout(commandBuffer, swapChainImage, swapChainLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
 
 		drawImgui(commandBuffer, _swapChainImageViews[swapChainImageIndex]);
 
 		//Transition image for presentation
 		util::transitionImageLayout(commandBuffer, swapChainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+
+#if DEBUG_LABELS
+		_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 	}
 	else {
 		util::transitionImageLayout(commandBuffer, swapChainImage, swapChainLayout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -2747,6 +3004,7 @@ void Engine::init() {
 	createSharcBuffers();
 	initGPUHashMaps();
 	createSparsePixelBuffers();
+	loadFastNoise();
 
 	initPipelinePathtracer();
 	initPipelineRaster();
@@ -2782,15 +3040,16 @@ void Engine::run() {
 
 			if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) _resize = true;
 
-			if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_S) _showGui = !_showGui;
+			if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F1) _showGui = !_showGui;
 
 			//TODO: Handle camera movement
-			if (!_io->WantCaptureMouse) {
+			if (!_driving && !_io->WantCaptureMouse) {
 				_camera.processEvent(e);
 			}
 		}
 
 		if (_minimized) {
+			_prev = 0;
 			SDL_Delay(10);
 			continue;
 		}
