@@ -1,18 +1,20 @@
 #include <fstream>
+#include <glm/gtc/type_ptr.hpp>
 
 #include "util.h"
 #include "init.h"
 
-void util::transitionImageLayout(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout currLayout, VkImageLayout newLayout) {
+void util::transitionImageLayout(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout currLayout, VkImageLayout newLayout,
+    VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
     VkImageMemoryBarrier2 imageBarrier{};
 
     //All commands recorded to this command buffer must complete for this barrier to be passed, in order for any commands after it in the command buffer to execute
     imageBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
     imageBarrier.pNext = nullptr;
-    imageBarrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT; //Inefficient, but okay for our purposes. TODO: Make more lightweight {?)
-    imageBarrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-    imageBarrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT; //Inefficient, but okay for our purposes
-    imageBarrier.dstAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT;
+    imageBarrier.srcStageMask = srcStage;
+    imageBarrier.srcAccessMask = srcAccess;
+    imageBarrier.dstStageMask = dstStage; //Inefficient, but okay for our purposes
+    imageBarrier.dstAccessMask = dstAccess;
     imageBarrier.oldLayout = currLayout;
     imageBarrier.newLayout = newLayout;
 

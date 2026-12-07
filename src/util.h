@@ -3,6 +3,7 @@
 #include <deque>
 #include <functional>
 #include <vulkan/vk_enum_string_helper.h>
+#include <glm/glm.hpp>
 
 #include <vulkan/vulkan.h>
 
@@ -66,7 +67,14 @@ struct HeapLayout {
 };
 
 namespace util {
-	void transitionImageLayout(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout currLayout, VkImageLayout newLayout);
+	//The defaults are inefficient...so uh, let's get to fixing 'em!
+	void transitionImageLayout(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout currLayout, VkImageLayout newLayout,
+		VkPipelineStageFlags2 srcStage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VkAccessFlags2 srcAccess = VK_ACCESS_2_MEMORY_WRITE_BIT, 
+		VkPipelineStageFlags2 dstStage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VkAccessFlags2 dstAccess = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+
+	void transitionImageLayouts(VkCommandBuffer commandBuffer, const std::vector<VkImage> &images, const std::vector<VkImageLayout> &currLayouts, const std::vector<VkImageLayout> &newLayouts,
+		VkPipelineStageFlags2 srcStage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VkAccessFlags2 srcAccess = VK_ACCESS_2_MEMORY_WRITE_BIT,
+		VkPipelineStageFlags2 dstStage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VkAccessFlags2 dstAccess = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
 
 	VkShaderModule loadShaderModule(const char *filePath, VkDevice device);
 
