@@ -15,6 +15,8 @@
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
 #endif
 
+#define DEBUG_LABELS 1
+
 #include "engine.h"
 #include "init.h"
 #include "loader.h"
@@ -125,6 +127,9 @@ void Engine::initVulkan() {
 #if _DEBUG
 		.request_validation_layers()
 		.set_debug_callback(debugCallback)
+#endif
+#if DEBUG_LABELS
+		.enable_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)
 #endif
 		;
 
@@ -412,6 +417,7 @@ void Engine::initSwapChainDescriptors() {
 
 void Engine::createFrameImages() {
 	VkExtent3D extent = VkExtent3D(_renderExtent.width, _renderExtent.height, 1);
+	VkExtent3D swapChainExtent = VkExtent3D(_swapChainExtent.width, _swapChainExtent.height, 1);
 
 	VkImageUsageFlags debugViewUsage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 	VkImageUsageFlags gbufferUsage = debugViewUsage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -429,7 +435,7 @@ void Engine::createFrameImages() {
 		frame._diffuseAlbedoImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[7], debugViewUsage, false, &frame._diffuseAlbedoImageInfo);
 		frame._specularAlbedoImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[8], debugViewUsage, false, &frame._specularAlbedoImageInfo);
 		frame._specHitDistImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[9], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, &frame._specHitDistImageInfo);
-		frame._dlssOutputImage = _allocator.createImage(extent, FRAME_IMAGE_FORMATS[10], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, &frame._dlssOutputImageInfo);
+		frame._dlssOutputImage = _allocator.createImage(swapChainExtent, FRAME_IMAGE_FORMATS[10], VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, false, &frame._dlssOutputImageInfo);
 
 		//TODO: Initialize other images...
 	}
@@ -586,10 +592,10 @@ void Engine::updateRenderExtent() {
 
 	NGX_DLSSD_GET_OPTIMAL_SETTINGS(_ngxParams, _vkbData.swapChain.extent.width, _vkbData.swapChain.extent.height, perfQuality,
 		&optWidth, &optHeight, &maxWidth, &maxHeight, &minWidth, &minHeight, &sharpness);
-	//_renderExtent.width = optWidth;
-	//_renderExtent.height = optHeight;
-	_renderExtent.width = _vkbData.swapChain.extent.width;
-	_renderExtent.height = _vkbData.swapChain.extent.height;
+	_renderExtent.width = optWidth;
+	_renderExtent.height = optHeight;
+	//_renderExtent.width = _vkbData.swapChain.extent.width;
+	//_renderExtent.height = _vkbData.swapChain.extent.height;
 #else
 	_renderExtent = _swapChainExtent;
 #endif
@@ -1038,6 +1044,12 @@ void Engine::createSharcBuffers() {
 }
 
 void Engine::updateSharc(VkCommandBuffer commandBuffer) {
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	depthLabel.pLabelName = "Sparse pass";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
 	auto &configBuffer = getCurrFrame()._sharcConfigBuffer;
 
 	PushDataSharc push{};
@@ -1063,6 +1075,10 @@ void Engine::updateSharc(VkCommandBuffer commandBuffer) {
 	uint32_t maxSparse = std::min<uint32_t>(_renderExtent.width * _renderExtent.height, SPARSE_PIXEL_CAPACITY);
 	_dispatchTable.cmdTraceRaysKHR(commandBuffer, &_sharcUpdateRayGenerationRegion, &_sharcUpdateMissRegion, &_sharcUpdateHitRegion, &_sharcUpdateCallRegion,
 		maxSparse, 1, 1);
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 }
 
 void Engine::initPipelineResolve() {
@@ -1130,6 +1146,13 @@ void Engine::initPipelineDownrez() {
 
 void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
 	constexpr size_t bufferCount = 7;
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	depthLabel.pLabelName = "Hash map downrez";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
+
 	const std::array<VkBuffer, bufferCount> buffers = {
 		hashmap.radianceBuffer.buffer,
 		hashmap.countBuffer.buffer,
@@ -1207,9 +1230,20 @@ void Engine::downrezHashMap(VkCommandBuffer commandBuffer, HashMap& hashmap) {
 		VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
 		VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 }
 
 void Engine::resolveSharc(VkCommandBuffer commandBuffer) {
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	depthLabel.pLabelName = "SHaRC Resolve Pass";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
+
 	const glm::vec3 cameraPosition = _cameraData.camPos;
 	if (!_sharcCameraInitialized) {
 		_sharcCameraPositionPrev = cameraPosition;
@@ -1285,6 +1319,10 @@ void Engine::resolveSharc(VkCommandBuffer commandBuffer) {
 		VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 
 	_sharcCameraPositionPrev = cameraPosition;
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 }
 
 void Engine::initPipelineRaster() {
@@ -1541,6 +1579,13 @@ void Engine::initPipelineSelection() {
 void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 	auto &frame = getCurrFrame();
 
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	depthLabel.pLabelName = "Selection passes";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
+
 	// memory barrier before reset in case prev frame is still using the buffers
 	{
 		VkMemoryBarrier2 barrier{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
@@ -1633,6 +1678,10 @@ void Engine::updateSelection(VkCommandBuffer commandBuffer) {
 		dep.pMemoryBarriers = &barrier;
 		vkCmdPipelineBarrier2(commandBuffer, &dep);
 	}
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 }
 
 void Engine::initGPUHashMaps() {
@@ -1864,6 +1913,13 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	FrameResources &currFrame = getCurrFrame();
 	FrameImages &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
 
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	depthLabel.pLabelName = "Depth pass";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
+
 	//Shift last frame's view-projection into prev, compute the new one, and upload to this frame's buffer
 	_camera.toCameraData(_cameraData, float(_renderExtent.width) / float(_renderExtent.height));
 
@@ -1942,6 +1998,15 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	}
 
 	vkCmdEndRendering(commandBuffer);
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+
+	VkDebugUtilsLabelEXT gBufferLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	gBufferLabel.pLabelName = "GBuffer pass";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &gBufferLabel);
+#endif
 
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, _pipelineRaster);
 
@@ -2068,6 +2133,10 @@ void Engine::rasterize(VkCommandBuffer commandBuffer, EngineStateFlags flags) {
 	postRasterDependency.pImageMemoryBarriers = postRasterAttachmentBarriers.data();
 
 	vkCmdPipelineBarrier2(commandBuffer, &postRasterDependency);
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 }
 
 void Engine::updateDriving(float deltaSeconds) {
@@ -2210,6 +2279,13 @@ void Engine::draw() {
 		VkAccelerationStructureBuildRangeInfoKHR tlasRange{};
 		tlasRange.primitiveCount = instanceCount;
 
+#if DEBUG_LABELS
+		VkDebugUtilsLabelEXT depthLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+		depthLabel.pLabelName = "TLAS Rebuild";
+
+		_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &depthLabel);
+#endif
+
 		//The TLAS and its scratch buffer are shared by every frame in flight
 		VkMemoryBarrier2 preBuildBarrier{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
 		preBuildBarrier.srcStageMask = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
@@ -2234,11 +2310,22 @@ void Engine::draw() {
 		dependency.pMemoryBarriers = &barrier;
 
 		vkCmdPipelineBarrier2(commandBuffer, &dependency);
+
+#if DEBUG_LABELS
+		_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 	}
 	_frameNum = 0;
 
 	rasterize(commandBuffer, _pcpt.flags);
 	updateSelection(commandBuffer); // pixel picking
+
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT hashClearLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	hashClearLabel.pLabelName = "Hash map clear";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &hashClearLabel);
+#endif
 
 	// Previous frame's trace may still be touching these shared buffers
 	VkMemoryBarrier2 preClear{ .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
@@ -2275,7 +2362,11 @@ void Engine::draw() {
 	postDep.pMemoryBarriers = &postClear;
 
 	vkCmdPipelineBarrier2(commandBuffer, &postDep);
-		
+
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
+
 	_pcpt.cam = getCurrFrame()._cameraBuffer.address;
 	_pcpt.frameNum = _frameNum;
 	_pcpt.tlas = _scene.tlas.address;
@@ -2292,15 +2383,16 @@ void Engine::draw() {
 	memcpy(configBuffer.info.pMappedData, &config, sizeof(config));
 	_allocator.flush(configBuffer);
 
-	uint32_t flags = 0;
-	if (_sharcEnabled) flags |= SHARC;
-	if (_sharcHeatmap) flags |= SHARC_HEATMAP;
-	if (_hashMapHeatMap) flags |= EngineStateFlags::GPU_HASH_MAP_HEAT_MAP;
-	_pcpt.flags = static_cast<EngineStateFlags>(flags);
-
 	updateSharc(commandBuffer);
 	downrezHashMap(commandBuffer, hashMap);
 	if (_sharcEnabled) resolveSharc(commandBuffer);
+
+#if DEBUG_LABELS
+	VkDebugUtilsLabelEXT pathtraceLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+	pathtraceLabel.pLabelName = "Pathtrace";
+
+	_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &pathtraceLabel);
+#endif
 
 	vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, _pipelinePathtracer);
 
@@ -2320,6 +2412,10 @@ void Engine::draw() {
 	_dispatchTable.cmdPushDataEXT(commandBuffer, &pushDataPt);
 	_dispatchTable.cmdTraceRaysKHR(commandBuffer, &_rayGenerationRegion, &_missRegion, &_hitRegion, &_callRegion, _renderExtent.width, _renderExtent.height, 1);
 
+#if DEBUG_LABELS
+	_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
+
 	VkImage swapChainImage = _swapChainImages[swapChainImageIndex];
 	VkImageLayout swapChainLayout;
 
@@ -2329,6 +2425,13 @@ void Engine::draw() {
 #ifdef AQUARIUS_DLSS
 		if (rrActive) {
 			auto &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
+
+#if DEBUG_LABELS
+			VkDebugUtilsLabelEXT dlssLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+			dlssLabel.pLabelName = "DLSS Ray Reconstruction";
+
+			_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &dlssLabel);
+#endif
 
 			//Set up a barrier to ensure the radiance image (and accompanying guides) have been properly written to and their changes are visible
 			//TODO: Investigate to see if we can tune this barrier
@@ -2400,12 +2503,24 @@ void Engine::draw() {
 
 			_dispatchTable.cmdBindResourceHeapEXT(commandBuffer, &imageHeapBind);
 			_dispatchTable.cmdBindSamplerHeapEXT(commandBuffer, &samplerHeapBind);
+
+#if DEBUG_LABELS
+			_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 		}
+#endif
+
+#if DEBUG_LABELS
+		VkDebugUtilsLabelEXT postLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+		postLabel.pLabelName = "Post";
+
+		_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &postLabel);
 #endif
 
 		//Now do the post pass
 		//Transition the swap chain image layout for writing from the post process compute
-		util::transitionImageLayout(commandBuffer, swapChainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+		util::transitionImageLayout(commandBuffer, swapChainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+			VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
 		swapChainLayout = VK_IMAGE_LAYOUT_GENERAL;
 
 		//Call the post process
@@ -2423,8 +2538,19 @@ void Engine::draw() {
 		pushDataPost.data = { &pcp, sizeof(PushConstantsPost) };
 		_dispatchTable.cmdPushDataEXT(commandBuffer, &pushDataPost);
 		vkCmdDispatch(commandBuffer, (_swapChainExtent.width + 15) / 16, (_swapChainExtent.height + 15) / 16, 1);
+
+#if DEBUG_LABELS
+		_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 	}
 	else { //This conditional is rather...distended lol
+#if DEBUG_LABELS
+		VkDebugUtilsLabelEXT debugViewLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+		debugViewLabel.pLabelName = "Debug view blit";
+
+		_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &debugViewLabel);
+#endif
+
 		//Blit the selected g-buffer image straight into the swap chain
 		const AllocatedImage *debugImage = nullptr;
 		auto &frameImages = _frameImages[_totalFrames % FRAME_IMAGE_SETS];
@@ -2462,15 +2588,31 @@ void Engine::draw() {
 		blitInfo.filter = VK_FILTER_NEAREST; //Linear filtering isn't guaranteed for R32_SFLOAT (depth)
 
 		vkCmdBlitImage2(commandBuffer, &blitInfo);
+
+#if DEBUG_LABELS
+		_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 	}
 
 	if (_showGui) {
-		util::transitionImageLayout(commandBuffer, swapChainImage, swapChainLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+#if DEBUG_LABELS
+		VkDebugUtilsLabelEXT imguiLabel{ .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
+		imguiLabel.pLabelName = "ImGui";
+
+		_dispatchTable.cmdBeginDebugUtilsLabelEXT(commandBuffer, &imguiLabel);
+#endif
+
+		util::transitionImageLayout(commandBuffer, swapChainImage, swapChainLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
 
 		drawImgui(commandBuffer, _swapChainImageViews[swapChainImageIndex]);
 
 		//Transition image for presentation
 		util::transitionImageLayout(commandBuffer, swapChainImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+
+#if DEBUG_LABELS
+		_dispatchTable.cmdEndDebugUtilsLabelEXT(commandBuffer);
+#endif
 	}
 	else {
 		util::transitionImageLayout(commandBuffer, swapChainImage, swapChainLayout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);

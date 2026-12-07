@@ -55,7 +55,6 @@ void rayGeneration() {
         ray.TMax = INFINITY;
 
         HitPayload payload = {};
-        payload.gBufferWritten = true; // the raster pass owns the primary G-buffer
         payload.seed = seed;
 
         HitObject hitObject = HitObject::TraceRay(tlas, 0, 0xFF, 0, 0, 0, ray, payload);
@@ -70,12 +69,12 @@ void rayGeneration() {
             if (!hitObject.IsHit())
                 specHitDist = float(half.maxValue); // max finite R16_SFLOAT; the miss shader never sets hitLen
             else if (!alphaPassThrough)
-                specHitDist = payload.hitLen;
+                specHitDist = float(payload.hitLen);
         }
 
         if (EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) {
             bool found = false;
-            float3 hitPos = ray.Origin + ray.Direction * payload.hitLen;
+            float3 hitPos = ray.Origin + ray.Direction * float(payload.hitLen);
             if (query(pc.hashMap->checkSumBuffer, pc.hashMap->radianceBuffer, pc.hashMap->countBuffer, NUM_HASH_MAP_ENTRIES, float3(0), primary.pos,
             pc.heatMapLod, 1.f, cachedRadiance, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP) == HashMapResult::ENTRY_FOUND) {
                 found = true;
@@ -83,12 +82,12 @@ void rayGeneration() {
             if (!found) cachedRadiance = float3(0.f);
         } else if (hitObject.IsHit() && (payload.pdf > 0.f || payload.throughput.b < 0.f)) {
             hashMapQueried = true;
-            float3 hitPos = ray.Origin + ray.Direction * payload.hitLen;
+            float3 hitPos = ray.Origin + ray.Direction * float(payload.hitLen);
             bool found = false;
             bool cacheOff = (pc.flags & EngineStateFlags::DEBUG_NO_CACHE) != 0;
             for(int j = MIN_LOD; j <= MAX_LOD && !cacheOff; ++j) {
                 if (query(pc.hashMap->checkSumBuffer, pc.hashMap->radianceBuffer, pc.hashMap->countBuffer, NUM_HASH_MAP_ENTRIES, dir, hitPos,
-                j, payload.roughness, cachedRadiance, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP) == HashMapResult::ENTRY_FOUND) {
+                j, float(payload.roughness), cachedRadiance, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP) == HashMapResult::ENTRY_FOUND) {
                     found = true;
                     break;
                 }
@@ -104,20 +103,22 @@ void rayGeneration() {
         bool shadedBySharc = false;
 #if SHARC_QUERY
         if ((EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) == 0 && !hashMapQueried && (pc.flags & EngineStateFlags::SHARC) && hitObject.IsHit() && prevBsdfPdf > 0.f && (payload.throughput.b >= 0.f) && (payload.pdf > 0.f)) {
-            float3 hitPos = ray.Origin + ray.Direction * payload.hitLen;
+            float hitLen = float(payload.hitLen);
+            float3 hitPos = ray.Origin + ray.Direction * hitLen;
+            float3 hitNor = fromOctahedral(payload.hitNor);
             float voxelSize = HashGridGetVoxelSize(HashGridGetLevel(hitPos, params.hashGridParameters), params.hashGridParameters);
             // cannot be shorter than voxel length
-            bool lengthCheck = payload.hitLen > voxelSize * sqrt(3.f);
+            bool lengthCheck = hitLen > voxelSize * sqrt(3.f);
 
             // cone spread eq from SHARC guide:
             // 2.0∗ray.length∗sqrt(0.5∗a2/(1−a2)
             float roughness = prevRoughness;
             float alphaSq = roughness * roughness * roughness * roughness; // a is material SQUARED
-            bool widthCheck = (2.0f * payload.hitLen * sqrt(0.5f * alphaSq / max(1.0f - alphaSq, 1e-6f))) > voxelSize;
+            bool widthCheck = (2.0f * hitLen * sqrt(0.5f * alphaSq / max(1.0f - alphaSq, 1e-6f))) > voxelSize;
 
             SharcHitData hitData;
-            hitData.positionWorld = (pc.flags & EngineStateFlags::RAY_RECONSTRUCTION) ? jitterLookupPos(hitPos, payload.hitNor, voxelSize) : hitPos;
-            hitData.normalWorld = payload.hitNor;
+            hitData.positionWorld = (pc.flags & EngineStateFlags::RAY_RECONSTRUCTION) ? jitterLookupPos(hitPos, hitNor, voxelSize) : hitPos;
+            hitData.normalWorld = hitNor;
 
             float3 cacheData;
             bool getSuccess = SharcGetCachedRadiance(params, hitData, cacheData, false);
@@ -129,14 +130,18 @@ void rayGeneration() {
 #endif
 
         if ((EngineStateFlags::GPU_HASH_MAP_HEATMAP & pc.flags) == 0 && !shadedBySharc) {
-            if (hitObject.IsHit()) accumulatedLight += throughput * select(isnan(payload.directLight), float3(0.f), payload.directLight);
+            if (hitObject.IsHit()) {
+                float3 directLight = float3(payload.directLight);
+                accumulatedLight += throughput * select(isnan(directLight), float3(0.f), directLight);
+            }
 
             // A negative blue channel means the path ended, on an emitter or the environment
             if (!hitObject.IsHit() || payload.throughput.b < 0.f) {
-                payload.throughput.b *= -1.f;
+                float3 emitted = float3(payload.throughput);
+                emitted.b *= -1.f;
                 // MIS weight of the BSDF sample against the chance of light sampling having picked the same point (payload.pdf)
-                float misWeight = prevBsdfPdf > 0.f ? powerHeuristic(1, prevBsdfPdf, 1, payload.pdf) : 1.f;
-                accumulatedLight += throughput * payload.throughput.rgb * misWeight;
+                float misWeight = prevBsdfPdf > 0.f ? powerHeuristic(1, prevBsdfPdf, 1, float(payload.pdf)) : 1.f;
+                accumulatedLight += throughput * emitted * misWeight;
             }
         }
     }
@@ -173,7 +178,7 @@ void rayGeneration() {
 [shader("closesthit")]
 void closestHit(inout HitPayload payload, in BuiltInTriangleIntersectionAttributes isect) {
     seed = payload.seed;
-    payload.directLight = float3(0.f);
+    payload.directLight = half3(0.h);
 
     PointInfo pointInfo;
     bool entering;
@@ -190,8 +195,7 @@ void closestHit(inout HitPayload payload, in BuiltInTriangleIntersectionAttribut
         }
     }
 
-    payload.hitLen = RayTCurrent();
-    payload.hitNor = normalize(mul(gNor, WorldToObject3x4()).xyz);
+    payload.hitLen = half(RayTCurrent());
 
     // TODO: Consider an alternative to my current solution to a material index being 0
     // TODO: Drop the image and sampler indices once I'm done with them?
@@ -207,12 +211,13 @@ void closestHit(inout HitPayload payload, in BuiltInTriangleIntersectionAttribut
                            .SampleLevel(samplers[NonUniformResourceIndex(material.emissionSamplerIdx + 1)], pointInfo.uv, 0.f) .rgb : 
             float3(1.f));
 
-            payload.throughput = emissionColor * material.emission[3];
-            payload.throughput.b = min(-payload.throughput.b, -EPSILON);
+            float3 emitted = emissionColor * material.emission[3];
+            emitted.b = min(-emitted.b, -EPSILON);
+            payload.throughput = half3(emitted);
 
             //Chance of light sampling having picked this point, for the MIS weight in raygen
             float3 worldGNor = normalize(mul(gNor, WorldToObject3x4()).xyz);
-            payload.pdf = triangleLightPdf(pc.sceneData, material, RayTCurrent() * RayTCurrent(), abs(dot(worldGNor, WorldRayDirection())));
+            payload.pdf = half(triangleLightPdf(pc.sceneData, material, RayTCurrent() * RayTCurrent(), abs(dot(worldGNor, WorldRayDirection()))));
             return;
         }
 
@@ -241,10 +246,8 @@ void closestHit(inout HitPayload payload, in BuiltInTriangleIntersectionAttribut
         float4(1.f));
 
         if (pbr.color.a < .2f) {
-            payload.throughput = float3(1.f);
-            payload.pdf = 0.f; //Tells raygen nothing scattered here
-            payload.rayDir = WorldRayDirection();
-            payload.rayOrigin = WorldRayOrigin() + (RayTCurrent() + EPSILON) * WorldRayDirection();
+            payload.throughput = half3(1.h);
+            payload.pdf = 0.h; //Tells raygen nothing scattered here
             payload.seed = seed;
             return;
         }
@@ -264,14 +267,10 @@ void closestHit(inout HitPayload payload, in BuiltInTriangleIntersectionAttribut
     float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
     float3 worldNor = normalize(mul(ObjectToWorld3x4(), float4(mulNorTranspose(pointInfo, float3(0.f, 0.f, 1.f)), 0.f)));
     
-    // fill query fields for SHARC
-    payload.hitLen = RayTCurrent();
-    payload.hitNor = normalize(mul(gNor, WorldToObject3x4()).xyz);
-    payload.roughness = pbr.metallicRoughness.y;
+    payload.hitLen = half(RayTCurrent());
+    payload.roughness = half(pbr.metallicRoughness.y);
 
     // Light sampling, weighted against the chance of the BSDF sampling the same direction
-    float3 gAlbedo;
-    float3 gSpecular;
     {
         LightSample ls = sampleLight(pc.sceneData, hitPos);
         float3 wiLight = normalize(mulNor(pointInfo, mul(WorldToObject3x4(), float4(ls.dir.xyz, 0.f)).xyz));
@@ -279,32 +278,16 @@ void closestHit(inout HitPayload payload, in BuiltInTriangleIntersectionAttribut
         if (ls.pr > 0.f && wiLight.z != 0.f) {
             float3 bsdf;
             float bsdfPdf;
-            evalCookTorrance2(wo, wiLight, pbr, bsdf, gAlbedo, gSpecular, bsdfPdf);
+            evalCookTorrance(wo, wiLight, pbr, bsdf, bsdfPdf);
 
             //The bsdf already includes the cosine term
             if (any(bsdf > 0.f) && shadowRayCast(hitPos + worldNor * sign(wiLight.z) * EPSILON, ls.dir.xyz, ls.dir.w - 2.f * EPSILON)) {
-                payload.directLight = bsdf * ls.radiance * powerHeuristic(1, ls.pr, 1, bsdfPdf) / ls.pr;
+                payload.directLight = half3(bsdf * ls.radiance * powerHeuristic(1, ls.pr, 1, bsdfPdf) / ls.pr);
             }
         }
     }
 
-    float3 wi;
-    {
-        //TODO: Optimize
-        float2 xi = float2(rand(), rand());
-        float rand = rand();
-
-        bool valid = sampleWi(wo, pbr, rand, xi, wi);
-        if (valid) evalCookTorrance(wo, wi, pbr, payload.throughput, payload.pdf);
-        if (!valid || payload.pdf <= 0.f) {
-            payload.throughput = float3(0, 0, -EPSILON);
-            payload.pdf = 0.f;
-            return;
-        }
-    }
-
-    payload.rayDir = normalize(mul(ObjectToWorld3x4(), float4(mulNorTranspose(pointInfo, wi), 0.f)).xyz);
-    payload.rayOrigin = hitPos + worldNor * sign(wi.z) * EPSILON;
+    payload.pdf = 1.h;
     payload.seed = seed;
 }
 
@@ -313,9 +296,10 @@ void miss(inout HitPayload payload) {
     float2 uv = float2(atan2(WorldRayDirection().z, WorldRayDirection().x), asin(WorldRayDirection().y));
     uv *= float2(1.f / (2.f * PI), -1.f / PI); //v is flipped
     uv += float2(.5f);
-    payload.throughput = hdrImage.SampleLevel(samplers[0], uv, 0.f).rgb;
-    payload.pdf = envLightPdf(pc.sceneData, uv);
-    payload.throughput.b = min(-payload.throughput.b, -EPSILON);
+    float3 envRadiance = hdrImage.SampleLevel(samplers[0], uv, 0.f).rgb;
+    envRadiance.b = min(-envRadiance.b, -EPSILON);
+    payload.throughput = half3(envRadiance);
+    payload.pdf = half(envLightPdf(pc.sceneData, uv));
 }
 
 [shader("anyhit")]

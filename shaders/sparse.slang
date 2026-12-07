@@ -14,6 +14,7 @@
 
 #define ORCA_MAX_SAMPLE_LUMINANCE 4.f
 
+/*
 struct UpdateHitPayload
 {
     // Existing values: Single-segment BSDF value, or terminal radiance with a negative blue channel.
@@ -25,13 +26,32 @@ struct UpdateHitPayload
     uint2 seed;
 
     // Surface data shared by ORCA and SHARC
-    float3 positionWorld;
+    float3 posWorld;
     float3 normalWorld;
     uint surfaceValid;
     float roughness;
 
     // Unweighted local radiance, reset for each SHARC segment.
     float3 sharcLocalRadiance;
+}; */
+
+struct UpdateHitPayload {
+    float3 posWorld;
+    float3 throughput;
+    float3 rayOrigin;
+
+    half3 sharcLocalRadiance;
+    half3 directRadiance;
+
+    uint2 seed;
+
+    half2 rayDir;
+    half2 norWorld;
+
+    half roughness;
+    half pdf;
+
+    bool surfaceValid;
 };
 
 inline uint2 pickSparsePixel(uint2 imageSize) {
@@ -116,14 +136,14 @@ void rayGeneration() {
     for (uint i = 0; i < pc.maxBounces - 1; ++i) {
         payload.seed = seed;
         payload.throughput = float3(0.f);
-        payload.pdf = 0.f;
-        payload.directLight = float3(0.f);
-        payload.sharcLocalRadiance = float3(0.f);
-        payload.surfaceValid = 0;
-        payload.roughness = 1.f;
+        payload.pdf = 0.h;
+        payload.directRadiance = half3(0.h);
+        payload.sharcLocalRadiance = half3(0.h);
+        payload.surfaceValid = false;
+        payload.roughness = 1.h;
 
         HitObject hitObject = HitObject::TraceRay(tlas, 0, 0xFF, 0, 0, 0, ray, payload);
-        ReorderThread(hitObject);
+        //ReorderThread(hitObject);
         HitObject::Invoke<UpdateHitPayload>(tlas, hitObject, payload);
         seed = payload.seed;
 
@@ -139,20 +159,20 @@ void rayGeneration() {
             }
 
             if (updateSharc)
-                SharcUpdateMiss(sharcParameters, sharcState, payload.sharcLocalRadiance);
+                SharcUpdateMiss(sharcParameters, sharcState, float3(payload.sharcLocalRadiance));
 
             break;
         }
 
         // Terminal hit: if the path is at the bounce limit, surface is valid, path continues, and SHARC is enabled, then query the SHaRC cache.
         bool atBounceLimit = (i + 2 == pc.maxBounces);
-        bool continuingSurface = payload.surfaceValid != 0 && payload.throughput.b >= 0.f && payload.pdf > 0.f;
+        bool continuingSurface = payload.surfaceValid && payload.throughput.b >= 0.f && payload.pdf > 0.f;
 
         if (atBounceLimit && continuingSurface && surfaceHitCount >= 2 && (pc.flags & EngineStateFlags::SHARC) != 0)
         {
             SharcHitData terminalHit = {};
-            terminalHit.positionWorld = payload.positionWorld;
-            terminalHit.normalWorld = payload.normalWorld;
+            terminalHit.positionWorld = payload.posWorld;
+            terminalHit.normalWorld = fromOctahedral(payload.norWorld);
 
             float3 tailRadiance = float3(0.f);
             if (SharcGetCachedRadiance(sharcParameters, terminalHit, tailRadiance, false))
@@ -168,14 +188,14 @@ void rayGeneration() {
 
         // Valid hit
         // ORCA skips direct lighting at the first indirect hit itself.
-        if (payload.surfaceValid != 0)
+        if (payload.surfaceValid)
         {
             if (++surfaceHitCount == 2)
             {
                 // Store view dir and pos of first indirect hit
                 indirectHitDir = ray.Direction;
-                indirectHitPos = payload.positionWorld;
-                indirectHitRoughness = payload.roughness;
+                indirectHitPos = payload.posWorld;
+                indirectHitRoughness = float(payload.roughness);
             }
             else if (surfaceHitCount >= 2)
             {
@@ -187,20 +207,20 @@ void rayGeneration() {
                 } else if (payload.throughput.z == INVALID_HIT) {
                     orcaRadiance = payload.throughput;
                 } else {
-                    orcaRadiance += orcaThroughput * select(isnan(payload.directLight), float3(0.f), payload.directLight);
+                    orcaRadiance += orcaThroughput * float3(payload.directRadiance);
                 }
             }
         }
 
         // SHARC handles each surface independently of ORCA's accumulated values.
-        if (updateSharc && payload.surfaceValid != 0)
+        if (updateSharc && payload.surfaceValid)
         {
             SharcHitData sharcHitData;
-            sharcHitData.positionWorld = payload.positionWorld;
-            sharcHitData.normalWorld = payload.normalWorld;
+            sharcHitData.positionWorld = payload.posWorld;
+            sharcHitData.normalWorld = fromOctahedral(payload.norWorld);
 
             // Update ORCA even if SHARC stops updating, since ORCA needs to accumulate radiance past the first indirect hit.
-            updateSharc = SharcUpdateHit(sharcParameters, sharcState, sharcHitData, payload.sharcLocalRadiance, rand());
+            updateSharc = SharcUpdateHit(sharcParameters, sharcState, sharcHitData, float3(payload.sharcLocalRadiance), rand());
             // if (!SharcUpdateHit(sharcParameters, sharcState, sharcHitData, payload.sharcLocalRadiance, rand()))
             //     break;
         }
@@ -213,7 +233,7 @@ void rayGeneration() {
         if (payload.pdf <= 0.f)
         {
             ray.Origin = payload.rayOrigin;
-            ray.Direction = payload.rayDir;
+            ray.Direction = fromOctahedral(payload.rayDir);
             continue;
         }
 
@@ -229,7 +249,7 @@ void rayGeneration() {
         prevBsdfPdf = payload.pdf;
 
         ray.Origin = payload.rayOrigin;
-        ray.Direction = payload.rayDir;
+        ray.Direction = fromOctahedral(payload.rayDir);
 
     }
 
@@ -276,9 +296,9 @@ void closestHit(inout UpdateHitPayload payload, in BuiltInTriangleIntersectionAt
     }
 
     // SHARC & ORCA populate geometric data
-    payload.positionWorld = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
-    payload.normalWorld = normalize(mul(gNor, WorldToObject3x4()).xyz);
-    payload.surfaceValid = 1;
+    payload.posWorld = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
+    payload.norWorld = toOctahedral(normalize(mul(gNor, WorldToObject3x4()).xyz));
+    payload.surfaceValid = true;
 
     // TODO: Consider an alternative to my current solution to a material index being 0
     // TODO: Drop the image and sampler indices once I'm done with them?
@@ -297,12 +317,12 @@ void closestHit(inout UpdateHitPayload payload, in BuiltInTriangleIntersectionAt
             float3 emittedRadiance = emissionColor * material.emission[3];
 
             //SHARC local radiance
-            payload.sharcLocalRadiance = emittedRadiance;
+            payload.sharcLocalRadiance = half3(emittedRadiance);
             payload.throughput = emittedRadiance;
             payload.throughput.b = min(-payload.throughput.b, -EPSILON);
 
             //Chance of light sampling having picked this point, for the MIS weight in raygen
-            payload.pdf = triangleLightPdf(pc.sceneData, material, RayTCurrent() * RayTCurrent(), abs(dot(payload.normalWorld, WorldRayDirection())));
+            payload.pdf = half(triangleLightPdf(pc.sceneData, material, RayTCurrent() * RayTCurrent(), abs(dot(fromOctahedral(payload.norWorld), WorldRayDirection()))));
             payload.seed = seed;
             return;
         }
@@ -333,11 +353,11 @@ void closestHit(inout UpdateHitPayload payload, in BuiltInTriangleIntersectionAt
 
         if (pbr.color.a < .2f) {
             payload.throughput = float3(1.f);
-            payload.pdf = 0.f; //Tells raygen nothing scattered here
-            payload.rayDir = WorldRayDirection();
+            payload.pdf = 0.h; //Tells raygen nothing scattered here
+            payload.rayDir = toOctahedral(WorldRayDirection());
             payload.rayOrigin = WorldRayOrigin() + (RayTCurrent() + EPSILON) * WorldRayDirection();
             payload.seed = seed;
-            payload.surfaceValid = 0;
+            payload.surfaceValid = false;
             return;
         }
 
@@ -347,7 +367,7 @@ void closestHit(inout UpdateHitPayload payload, in BuiltInTriangleIntersectionAt
         pbr.etaB = entering ? material.ior : 1.f;
     }
 
-    payload.roughness = pbr.metallicRoughness.y;
+    payload.roughness = half(pbr.metallicRoughness.y);
 
     float3 wo = -normalize(mulNor(pointInfo, mul(WorldToObject3x4(), float4(WorldRayDirection(), 0.f)).xyz));
     if (wo.z < EPSILON) {
@@ -355,7 +375,7 @@ void closestHit(inout UpdateHitPayload payload, in BuiltInTriangleIntersectionAt
         pointInfo.tan = normalize(pointInfo.tan - gNor * dot(pointInfo.tan, gNor));
         wo = -normalize(mulNor(pointInfo, mul(WorldToObject3x4(), float4(WorldRayDirection(), 0.f)).xyz));
     }
-    float3 hitPos = payload.positionWorld;
+    float3 hitPos = payload.posWorld;
     float3 worldNor = normalize(mul(ObjectToWorld3x4(), float4(mulNorTranspose(pointInfo, float3(0.f, 0.f, 1.f)), 0.f)));
 
     //Light sampling, weighted against the chance of the BSDF sampling the same direction
@@ -370,9 +390,11 @@ void closestHit(inout UpdateHitPayload payload, in BuiltInTriangleIntersectionAt
 
             //The bsdf already includes the cosine term
             if (any(bsdf > 0.f) && shadowRayCast(hitPos + worldNor * sign(wiLight.z) * EPSILON, ls.dir.xyz, ls.dir.w - 2.f * EPSILON)) {
-                payload.directLight = bsdf * ls.radiance * powerHeuristic(1, ls.pr, 1, bsdfPdf) / ls.pr;
+                float3 directLight = bsdf * ls.radiance * powerHeuristic(1, ls.pr, 1, bsdfPdf) / ls.pr;
+                directLight = select(isnan(directLight), float3(0.f), directLight);
+                payload.directRadiance = half3(directLight);
                 // SHARC local radiance
-                payload.sharcLocalRadiance = select(isnan(payload.directLight), float3(0.f), payload.directLight);
+                payload.sharcLocalRadiance = half3(directLight);
             }
         }
     }
@@ -383,16 +405,18 @@ void closestHit(inout UpdateHitPayload payload, in BuiltInTriangleIntersectionAt
         float2 xi = float2(rand(), rand());
         float rand = rand();
 
+        float bsdfPdf = 0.f;
         bool valid = sampleWi(wo, pbr, rand, xi, wi);
-        if (valid) evalCookTorrance(wo, wi, pbr, payload.throughput, payload.pdf);
-        if (!valid || payload.pdf <= 0.f) { //Invalid hit
+        if (valid) evalCookTorrance(wo, wi, pbr, payload.throughput, bsdfPdf);
+        payload.pdf = half(bsdfPdf);
+        if (!valid || payload.pdf <= 0.h) { //Invalid hit
             payload.throughput = float3(0, 0, INVALID_HIT);
-            payload.pdf = 0.f;
+            payload.pdf = 0.h;
             return;
         }
     }
 
-    payload.rayDir = normalize(mul(ObjectToWorld3x4(), float4(mulNorTranspose(pointInfo, wi), 0.f)).xyz);
+    payload.rayDir = toOctahedral(normalize(mul(ObjectToWorld3x4(), float4(mulNorTranspose(pointInfo, wi), 0.f)).xyz));
     payload.rayOrigin = hitPos + worldNor * sign(wi.z) * EPSILON;
     payload.seed = seed;
 }
@@ -402,9 +426,10 @@ void miss(inout UpdateHitPayload payload) {
     float2 uv = float2(atan2(WorldRayDirection().z, WorldRayDirection().x), asin(WorldRayDirection().y));
     uv *= float2(1.f / (2.f * PI), -1.f / PI); //v is flipped
     uv += float2(.5f);
-    payload.sharcLocalRadiance = hdrImage.SampleLevel(samplers[0], uv, 0.f).rgb;
-    payload.throughput = payload.sharcLocalRadiance;
-    payload.pdf = envLightPdf(pc.sceneData, uv);
+    float3 envRadiance = hdrImage.SampleLevel(samplers[0], uv, 0.f).rgb;
+    payload.sharcLocalRadiance = half3(envRadiance);
+    payload.throughput = envRadiance;
+    payload.pdf = half(envLightPdf(pc.sceneData, uv));
     payload.throughput.b = min(-payload.throughput.b, -EPSILON);
 }
 
