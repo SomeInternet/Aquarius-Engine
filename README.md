@@ -9,8 +9,8 @@ T Fong `SomeInternet`
 Jimin Choi `saordoe`  
 [Website](), [LinkedIn](https://linkedin.com/in/jiminchoi4)
 
-Kevin Du `Github username here`  
-[Website](), [LinkedIn]()
+Kevin Du `kevinwd2401`  
+[Website](https://kevindu.dev/), [LinkedIn](https://www.linkedin.com/in/kevinwdu/)
 
 Yanfu Ou `Github username here`  
 [Website](), [LinkedIn]()
