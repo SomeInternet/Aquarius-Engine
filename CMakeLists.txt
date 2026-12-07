@@ -187,14 +187,19 @@ if(AQUARIUS_DLSS)
     # DLSS code can be compiled out with #ifdef when the option is off.
     target_link_libraries(Aquarius-Engine PRIVATE dlss)
 
-    # nvsdk_ngx only loads the feature DLLs at runtime, and looks for them next
-    # to the executable -- not in the debugger's working directory, which is the
-    # repo root. copy_if_different keeps this cheap on incremental builds even
-    # though the DLLs are large.
+    # nvsdk_ngx only loads the feature libraries at runtime, and looks for them
+    # next to the executable -- not in the debugger's working directory, which
+    # is the repo root. On Linux dlopen of the soname also searches BUILD_RPATH,
+    # so $ORIGIN has to cover the same directory. copy_if_different keeps this
+    # cheap on incremental builds even though the libraries are large.
+    if(UNIX AND NOT APPLE)
+        set_property(TARGET Aquarius-Engine PROPERTY BUILD_RPATH "\$ORIGIN")
+        set_property(TARGET Aquarius-Engine APPEND PROPERTY INSTALL_RPATH "\$ORIGIN")
+    endif()
     add_custom_command(TARGET Aquarius-Engine POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 ${AQUARIUS_DLSS_RUNTIME_DLLS} $<TARGET_FILE_DIR:Aquarius-Engine>
-        COMMENT "Copying DLSS runtime DLLs (${AQUARIUS_DLSS_DLL_FLAVOR})"
+        COMMENT "Copying DLSS runtime libraries (${AQUARIUS_DLSS_DLL_FLAVOR})"
         VERBATIM
     )
 endif()

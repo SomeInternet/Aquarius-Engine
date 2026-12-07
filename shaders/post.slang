@@ -10,7 +10,6 @@ enum EngineStateFlags : uint32_t {
 
 struct PushConstants {
     uint32_t outputImageIdx;
-    uint32_t swapRedBlue;
     EngineStateFlags flags;
     uint32_t imageSet; // Frame image set selected by the heap push-index mappings
 };
@@ -47,8 +46,6 @@ void main(uint3 globalId: SV_DispatchThreadID) { // SV means system value. We sp
             raw :
             gammaCorrect(reinhard(raw));
 
-        float4 displayed = float4(color, 1.f);
-        if (pushConstants.swapRedBlue != 0) displayed = displayed.bgra;
-        swapchainImages[pushConstants.outputImageIdx][globalId.xy] = displayed;
+        swapchainImages[pushConstants.outputImageIdx][globalId.xy] = float4(color, 1.f);
     }
 }

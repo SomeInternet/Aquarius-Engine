@@ -2559,9 +2559,6 @@ void Engine::draw() {
 		//Call the post process
 		PushConstantsPost pcp{};
 		pcp.outputImageIdx = swapChainImageIndex;
-		// Storage writes map shader component 0 onto the format's first channel.
-		// For B8G8R8A8 that channel is blue, so the post shader swaps R and B.
-		pcp.swapRedBlue = _swapChainImageFormat == VK_FORMAT_B8G8R8A8_UNORM ? 1 : 0;
 		pcp.flags = static_cast<EngineStateFlags>(flags);
 		pcp.imageSet = _totalFrames % FRAME_IMAGE_SETS; //Read the radiance the pathtracer wrote this frame
 
@@ -2758,7 +2755,7 @@ void Engine::init() {
 	_loaded = true;
 
 	//Load default scene
-	std::string path = (MODEL_NUMBER == 1) ? "./models/living_room.glb" : "./models/cornellbox_canonical.glb";
+	std::string path = (MODEL_NUMBER == 1) ? "./models/ABeautifulGame.glb" : "./models/cornellbox_canonical.glb";
 	loadScene(path);
 
 	createSharcBuffers();
