@@ -81,8 +81,20 @@ void rayGeneration() {
             float3 hitPos = ray.Origin + ray.Direction * float(payload.hitLen);
             bool found = false;
             bool cacheOff = (pc.flags & EngineStateFlags::DEBUG_NO_CACHE) != 0;
+
+            // Jitter the query position using hit normal
+            float3 jitter = float3(0.f);
+            if (pc.flags & EngineStateFlags::ORCA_QUERY_JITTER) {
+                float3 n = fromOctahedral(payload.norWorld);
+                float3 t = fallbackTangent(n);
+                // random direction in the tangent plane
+                float sinPhi, cosPhi;
+                sincos(2.f * PI * rand(), sinPhi, cosPhi);
+                jitter = sqrt(rand()) * (cosPhi * t + sinPhi * cross(n, t));
+            }
             for(int j = MIN_LOD; j <= MAX_LOD && !cacheOff; ++j) {
-                if (query(pc.hashMap->checkSumBuffer, pc.hashMap->radianceBuffer, pc.hashMap->countBuffer, NUM_HASH_MAP_ENTRIES, dir, hitPos,
+                float3 queryPos = hitPos + exp2(float(j)) * jitter;
+                if (query(pc.hashMap->checkSumBuffer, pc.hashMap->radianceBuffer, pc.hashMap->countBuffer, NUM_HASH_MAP_ENTRIES, dir, queryPos,
                 j, float(payload.roughness), cachedRadiance, pc.flags & EngineStateFlags::GPU_HASH_MAP_HEATMAP) == HashMapResult::ENTRY_FOUND) {
                     found = true;
                     break;
@@ -152,6 +164,8 @@ void closestHit(inout HitPayload payload, in BuiltInTriangleIntersectionAttribut
     }
 
     payload.hitLen = half(RayTCurrent());
+    float3 worldGNor = normalize(mul(gNor, WorldToObject3x4()).xyz);
+    payload.norWorld = toOctahedral(worldGNor);
 
     // TODO: Consider an alternative to my current solution to a material index being 0
     // TODO: Drop the image and sampler indices once I'm done with them?
@@ -172,7 +186,6 @@ void closestHit(inout HitPayload payload, in BuiltInTriangleIntersectionAttribut
             payload.throughput = half3(emitted);
 
             //Chance of light sampling having picked this point, for the MIS weight in raygen
-            float3 worldGNor = normalize(mul(gNor, WorldToObject3x4()).xyz);
             payload.pdf = half(triangleLightPdf(pc.sceneData, material, RayTCurrent() * RayTCurrent(), abs(dot(worldGNor, WorldRayDirection()))));
             return;
         }

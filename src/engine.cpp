@@ -1834,6 +1834,7 @@ void Engine::drawImgui(VkCommandBuffer commandBuffer, VkImageView targetImageVie
 	//_pcpt.lensRadius = lensRadius;
 
 	ImGui::Checkbox("Enable DLSS", &_dlssEnabled);
+	if (ImGui::Checkbox("ORCA query position jitter", &_orcaQueryJitter)) _frameNum = 0;
 	if (ImGui::CollapsingHeader("DLSS debug")) {
 		ImGui::Checkbox("Drop ORCA tail", &_debugNoCache);
 		ImGui::SetItemTooltip("Path tracer output skips the cached radiance");
@@ -2238,6 +2239,7 @@ void Engine::draw() {
 #endif
 	if (rrActive) flags |= EngineStateFlags::RAY_RECONSTRUCTION;
 	if (_debugNoCache) flags |= EngineStateFlags::DEBUG_NO_CACHE;
+	if (_orcaQueryJitter) flags |= EngineStateFlags::ORCA_QUERY_JITTER;
 	if (_selDebugView) flags |= EngineStateFlags::SELECTION_DEBUG;
 
 	_pcpt.flags = static_cast<EngineStateFlags>(flags);

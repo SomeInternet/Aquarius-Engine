@@ -151,7 +151,8 @@ enum EngineStateFlags : uint32_t {
     SHARC_HEATMAP = 1 << 3,
     GPU_HASH_MAP_HEATMAP = 1 << 4,
     DEBUG_NO_CACHE = 1 << 5,
-    SELECTION_DEBUG = 1 << 6
+    SELECTION_DEBUG = 1 << 6,
+    ORCA_QUERY_JITTER = 1 << 7
 };
 
 struct CameraData {
@@ -251,6 +252,7 @@ struct HitPayload {
     half3 directLight = {};
 
     uint2 seed = 0;
+    half2 norWorld = {};
 
     half hitLen = 0.h;
     half roughness = 1.h;

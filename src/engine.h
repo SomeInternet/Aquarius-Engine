@@ -273,6 +273,7 @@ private:
 	bool _rrAvailable{ false };
 	bool _dlssEnabled{ false };
 	bool _debugNoCache{ false };
+	bool _orcaQueryJitter{ true };
 	bool _debugNoJitter{ false };
 	bool _rrReset{ false };
 
