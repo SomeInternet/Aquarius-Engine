@@ -47,9 +47,11 @@ Pathtracing is a popular technique for physically-based rendering, wherein radia
 
 To put it slightly more mathematically: imagine if for every point in the world you could see, you knew exactly how much light was reaching it from all angles, and what proportion of that light was sent towards you—you'd be able to perfectly recreate the lighting of the scene. You can imagine this as integrating over the hemisphere (or sphere) the following equation, referred to as the **rendering equation** or **light transport equation**:
 
-$$L_o(p, \omega_o) = L_e(p, \omega_o) + \int_{\Omega} f_r(p, \omega_i, \omega_o)\, L_i(p, \omega_i)\, |\cos\theta_i|\, d\omega_i$$
+$$
+L_o(p, \omega_o) = L_e(p, \omega_o) + \int_{\Omega} f_r(p, \omega_i, \omega_o)\, L_i(p, \omega_i)\, |\cos\theta_i|\, d\omega_i
+$$
 
-The equation looks mean, but the principles are quite simple, as outlined earlier. The light sent from a point $p$ in a direction $\omega_o$ ($L_o(p, \omega_o)$) is the light emitted from that point in that direction $L_e(p, \omega_o)$ plus, for all directions $\omega_i$, the light received at point $p$ from $\omega_i$, attenuated by the amount of light sent from $\omega_i$ to $\omega_o$ by point $p$. $|\cos\theta_i|$, Lambert's Law, expresses the way light is spread over a larger area when it hits at a glancing angle, resulting in less illumination.
+The equation looks mean, but the principles are quite simple, as outlined earlier. The light sent from a point $`p`$ in a direction $`\omega_o`$ ($`L_o(p, \omega_o)`$) is the light emitted from that point in that direction $`L_e(p, \omega_o)`$ plus, for all directions $`\omega_i`$, the light received at point $`p`$ from $`\omega_i`$, attenuated by the amount of light sent from $`\omega_i`$ to $`\omega_o`$ by point $`p`$. $`|\cos\theta_i|`$, Lambert's Law, expresses the way light is spread over a larger area when it hits at a glancing angle, resulting in less illumination.
 
 Since this isn't able to be computed analytically most of the time, we approximate it using Monte Carlo estimation (hence *Monte Carlo pathtracer*), where the samples are traced paths!
 
@@ -142,11 +144,14 @@ Uniformly selecting sparse pixels at random leaves sharp, glossy reflections und
 
 ### Sparse Pass
 
-For the selected `<< 1 spp` subset of pixels, the Sparse Pass obtains the 2D pixel coordinates of the selected rays from the compact pixel buffer and launches ray-traced paths directly from the rasterized G-Buffer surface, avoiding the need to trace the camera ray again:
+In our sparse pass, we obtain the 2D pixel coordinates of the selected rays from a buffer and launch ray-traced paths. Each path first loads its primary surface information from the G-buffer, avoiding the need to trace the camera ray again.
 
-- **First-Bounce Reuse & Cache Insertion:** Each path launches along the pre-sampled first-bounce direction stored in the first-bounce buffer and traces up to `maxBounces - 1` indirect segments (since the primary G-Buffer hit already counts as the first bounce). Radiance arriving past the first indirect hit is accumulated and inserted into the finest LOD of the per-frame ORCA GPU hash map—using that hit's position and incoming ray direction as the key—and queues new entries for hierarchical down-resolution. Direct lighting at the first indirect hit is excluded from this accumulation because it is evaluated separately during reconstruction.
-- **SHaRC Path Sharing:** All valid sparse paths contribute to the ORCA hash map, while roughly **2/3** are also selected to update the SHaRC radiance cache independently using per-segment radiance and throughput when SHaRC is enabled. With an ORCA sampling budget of 6.25% of full-resolution paths, this allocates approximately **4.17%** to SHaRC updates—close to the 4% starting point suggested in NVIDIA's SHaRC integration guide—allowing both caches to reuse the same traversal and shading work.
-- **Bounce-Limit Tail Approximation:** All eligible paths that reach the bounce limit and were not selected for SHaRC updates query the SHaRC cache. A successful lookup supplies an estimate of the remaining illumination. This contribution is especially visible at lower bounce limits, where fewer lighting contributions are traced explicitly, adding back light that would have been omitted when the path is truncated.
+All valid sparse paths contribute to the ORCA hash map, while approximately two thirds are also selected to update the SHaRC radiance cache when enabled. With an ORCA sampling budget of 6.25% of full-resolution paths, this allocates approximately 4.17% to SHaRC updates, close to the 4% starting point suggested in NVIDIA’s SHaRC integration guide. Sharing these paths allows both caches to reuse the same traversal and shading work.
+
+Each path launches along the presampled first-bounce direction stored in the first-bounce buffer, tracing up to maxBounces - 1 indirect segments because the primary G-buffer hit already counts as the first bounce. Radiance arriving from beyond the first indirect hit is accumulated and inserted into the finest LOD of the per-frame ORCA GPU hash map, using that hit’s position and incoming ray direction as the key. Direct lighting at the first indirect hit is excluded from this accumulation because it is evaluated separately when rendering.
+
+If SHaRC is enabled, the selected SHaRC paths also update the SHaRC cache independently using per-segment radiance and throughput. All eligible paths that reach the bounce limit query SHaRC, if they were not selected for SHaRC updates. A successful lookup supplies an estimate of the remaining illumination. This contribution can be especially visible at lower bounce limits, where fewer lighting contributions are traced explicitly, adding light that would have been omitted when the path is truncated.
+
 
 *Image at max bounce of 4, DLSS enabled:*
 
@@ -282,6 +287,17 @@ This project was made in **Vulkan 1.4**, and uses hardware-accelerated ray traci
 
 > [!NOTE]
 > The shaders for this project were written in **Slang**. Visual Studio and Visual Studio Code both have extensions for Slang syntax highlighting (though the one in Visual Studio acts a little funny a lot of the time…).
+
+### Linux Specific Commands
+
+1. Run the following command to compile the project
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAQUARIUS_DLSS=ON && cmake --build build --config RelWithDebInfo
+```
+2. Run the binary
+```bash
+./build/bin/Aquarius-Engine 
+```
 
 ---
 
